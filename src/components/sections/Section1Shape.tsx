@@ -7,6 +7,8 @@ interface Section1ShapeProps {
   dispatch: (action: Action) => void;
   shapeStats: ShapeStats;
   isDefault: boolean;
+  variant?: 'page' | 'explore';
+  onExplore?: () => void;
 }
 
 export default function Section1Shape({
@@ -14,6 +16,8 @@ export default function Section1Shape({
   dispatch,
   shapeStats,
   isDefault,
+  variant = 'page',
+  onExplore,
 }: Section1ShapeProps) {
   // Compute gate conditions
   const skewHigh = Math.abs(shapeStats.skew) > 1.0;
@@ -72,8 +76,11 @@ export default function Section1Shape({
       id="section-shape"
       title="§ 1 · Shape — Is the Mean Trustworthy?"
       stepBadge="Procedure Step 1"
+      variant={variant}
+      onExplore={onExplore}
+      exploreHint="Change the zero share, the tail heaviness, or trim the whales — and watch whether the mean stays trustworthy."
       inputChipText={`Row-level clicked clickouts (n = ${shapeStats.n})`}
-      outputChipText={`Shape verified (n = ${shapeStats.n} | skew = ${shapeStats.skew.toFixed(2)})`}
+      outputChipText={`${isGated ? 'Shape FLAGGED' : 'Shape verified'} (skew = ${shapeStats.skew.toFixed(2)} | zeros = ${(shapeStats.zeroShare * 100).toFixed(1)}%)`}
       gateResult={gateResult}
       controls={
         <div className="space-y-4 text-xs">
@@ -89,13 +96,9 @@ export default function Section1Shape({
               max="10000"
               step="100"
               value={state.shape.n}
-              disabled={isDefault}
               onChange={(e) => dispatch({ type: 'SET_SHAPE', payload: { n: parseInt(e.target.value) } })}
               className="mt-1 w-full accent-blue-600 disabled:opacity-50"
             />
-            {isDefault && (
-              <span className="text-[10px] text-slate-400 italic">Locked to defaults (§3.1)</span>
-            )}
           </div>
 
           {/* Slider 2: Zero Inflation */}
@@ -112,7 +115,6 @@ export default function Section1Shape({
               max="0.95"
               step="0.01"
               value={state.shape.zeroInflation}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({ type: 'SET_SHAPE', payload: { zeroInflation: parseFloat(e.target.value) } })
               }
@@ -134,7 +136,6 @@ export default function Section1Shape({
               max="10.0"
               step="0.1"
               value={state.shape.tailShape}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({ type: 'SET_SHAPE', payload: { tailShape: parseFloat(e.target.value) } })
               }

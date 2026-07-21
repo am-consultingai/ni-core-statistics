@@ -22,12 +22,8 @@ export default function Section0Question({ state, dispatch }: Section0QuestionPr
 
   const maxEpc = 14.0;
 
-  const handleAnswer = (val: 'reorder' | 'dont') => {
-    dispatch({ type: 'SET_GUT_ANSWER', payload: val });
-  };
-
   return (
-    <section className="relative w-full border border-slate-200 bg-white p-6 shadow-sm rounded-xl md:p-8">
+    <section id="section-question" className="relative w-full border border-slate-200 bg-white p-6 shadow-sm rounded-xl md:p-8">
       <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="font-display text-xl font-bold tracking-tight text-slate-800 md:text-2xl">
           § 0 · The Stakeholder's Claim
@@ -54,34 +50,6 @@ export default function Section0Question({ state, dispatch }: Section0QuestionPr
           <p className="text-slate-500 text-xs leading-relaxed">
             Your job as the analyst is <strong>not</strong> to confirm the reordering. It is to decide whether the apparent difference is a real, actionable signal or an artifact of thin data, seasonality, or randomness.
           </p>
-
-          {/* Gut check interactive choice */}
-          <div className="pt-4 border-t border-slate-100">
-            <h4 className="font-sans text-sm font-bold text-slate-700">What is your gut feeling?</h4>
-            <p className="text-xs text-slate-500 mt-1">Based on the raw difference below, should we reorder the chart for Bing?</p>
-            <div className="mt-3 flex gap-3">
-              <button
-                onClick={() => handleAnswer('reorder')}
-                className={`flex-1 rounded-lg py-2 text-xs font-semibold border transition-all ${
-                  state.userGutAnswer === 'reorder'
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                Yes, reorder ($12.60 vs $7.60 is huge)
-              </button>
-              <button
-                onClick={() => handleAnswer('dont')}
-                className={`flex-1 rounded-lg py-2 text-xs font-semibold border transition-all ${
-                  state.userGutAnswer === 'dont'
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                No, hold (thin slice, likely noise)
-              </button>
-            </div>
-          </div>
 
           {/* Naive t-test box */}
           <div className="rounded-lg bg-amber-50/50 border border-amber-200 p-4">

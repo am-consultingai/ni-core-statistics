@@ -8,9 +8,10 @@ interface Section8SynthesisProps {
   shapeStats: ShapeStats;
   clusterStats: ClusterStats;
   isDefault: boolean;
-  isCoinFlip: boolean;
+  isCoinFlip: boolean | null;
   isFlipped: boolean;
   probABetter: number;
+  regimeBreak: boolean;
 }
 
 export default function Section8Synthesis({
@@ -21,15 +22,25 @@ export default function Section8Synthesis({
   isCoinFlip,
   isFlipped,
   probABetter,
+  regimeBreak,
 }: Section8SynthesisProps) {
   // Compute the branched verdict based on parameter state (§5.8)
   const isDecisive = probABetter >= 0.90 || probABetter <= 0.10;
+  const pending = isCoinFlip === null;
 
   let verdictTitle = '';
   let verdictClass = '';
   let verdictDescription = '';
 
-  if (isCoinFlip && isFlipped && isDecisive) {
+  if (pending) {
+    // The bootstrap decides the coin-flip gate. Until it has been run there is no verdict —
+    // previously `null` fell through as falsy and asserted "REAL ADVANTAGE (ACT)", i.e. the
+    // strongest possible conclusion drawn from a test that had never executed.
+    verdictTitle = 'AWAITING BOOTSTRAP';
+    verdictClass = 'border-slate-300 bg-slate-50 text-slate-700';
+    verdictDescription =
+      'The cluster bootstrap has not been run for the current parameters, so the significance gate is unresolved. Run it in § 3 — no recommendation can be made before it completes.';
+  } else if (isCoinFlip && isFlipped && isDecisive) {
     verdictTitle = 'DO NOT REORDER';
     verdictClass = 'border-rose-200 bg-rose-50 text-rose-900';
     verdictDescription = 'The apparent Summit EPC advantage ($12.60 vs $7.60) is a thin-slice coin-flip. Regression to the mean reverses the ordering in history, placing Cedar Bank ahead on the posterior. Keep the original order.';
@@ -45,11 +56,11 @@ export default function Section8Synthesis({
     // !isCoinFlip
     verdictTitle = 'REAL ADVANTAGE (ACT)';
     verdictClass = 'border-emerald-200 bg-emerald-50 text-emerald-900';
-    verdictDescription = 'The observed slice difference is statistically significant and robust to visit clustering. Size the profit impact on channel-by-platform budgets before reordering.';
+    verdictDescription = 'The observed slice difference is statistically significant and robust to visit clustering. A defensible case to act — confirm with a holdout before rolling it out.';
   }
 
   return (
-    <section className="relative w-full border border-slate-200 bg-white p-6 shadow-sm rounded-xl md:p-8 space-y-8">
+    <section id="section-synthesis" className="relative w-full border border-slate-200 bg-white p-6 shadow-sm rounded-xl md:p-8 space-y-8">
       {/* Header */}
       <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="font-display text-xl font-bold tracking-tight text-slate-800 md:text-2xl">
@@ -60,51 +71,66 @@ export default function Section8Synthesis({
         </span>
       </div>
 
-      {/* Five Gates summary strip */}
+      {/* Five gate summary strip (all reactive) */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        {/* Gate 1 & 2: Shape */}
+        {/* Gate 1: Shape */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-slate-700 block font-black">1. Shape</span>
-          <div className="flex items-center gap-1.5 font-bold text-xs text-amber-800">
-            <AlertTriangle className="h-4 w-4" /> Risky Skew ({shapeStats.skew.toFixed(1)})
+          <div className={`flex items-center gap-1.5 font-bold text-xs ${Math.abs(shapeStats.skew) > 1 ? 'text-amber-800' : 'text-emerald-800'}`}>
+            {Math.abs(shapeStats.skew) > 1 ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {Math.abs(shapeStats.skew) > 1 ? 'Risky Skew' : 'Skew OK'} ({shapeStats.skew.toFixed(1)})
           </div>
-          <p className="text-xs text-slate-800 font-semibold leading-normal">Mean is vulnerable to whales.</p>
+          <p className="text-xs text-slate-800 font-semibold leading-normal">
+            {Math.abs(shapeStats.skew) > 1 ? 'Mean is vulnerable to whales.' : 'Mean is a usable summary.'}
+          </p>
         </div>
 
-        {/* Gate 3: Effective N */}
+        {/* Gate 2: Effective N */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-slate-700 block font-black">2. Clustered N</span>
-          <div className="flex items-center gap-1.5 font-bold text-xs text-amber-800">
-            <AlertTriangle className="h-4 w-4" /> Deff &gt; 1.05 ({clusterStats.deff.toFixed(2)})
+          <div className={`flex items-center gap-1.5 font-bold text-xs ${clusterStats.deff > 1.05 ? 'text-amber-800' : 'text-emerald-800'}`}>
+            {clusterStats.deff > 1.05 ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            Deff {clusterStats.deff > 1.05 ? '>' : '\u2264'} 1.05 ({clusterStats.deff.toFixed(2)})
           </div>
-          <p className="text-xs text-slate-800 font-semibold leading-normal">Rows share visits. n is overstated.</p>
+          <p className="text-xs text-slate-800 font-semibold leading-normal">
+            {clusterStats.deff > 1.05 ? 'Rows share visits. n is overstated.' : 'Rows are effectively independent.'}
+          </p>
         </div>
 
-        {/* Gate 4: Significance */}
+        {/* Gate 3: Significance */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-slate-700 block font-black">3. Significance</span>
-          <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-            <XCircle className="h-4 w-4" /> Coin-Flip
+          <div className={`flex items-center gap-1.5 font-bold text-xs ${pending ? 'text-slate-500' : isCoinFlip ? 'text-rose-800' : 'text-emerald-800'}`}>
+            {pending ? <HelpCircle className="h-4 w-4" /> : isCoinFlip ? <XCircle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {pending ? 'Not run' : isCoinFlip ? 'Coin-Flip' : 'Clears zero'}
           </div>
-          <p className="text-xs text-slate-800 font-semibold leading-normal">Confidence interval contains zero.</p>
+          <p className="text-xs text-slate-800 font-semibold leading-normal">
+            {pending ? 'Bootstrap not yet run.' : isCoinFlip ? 'Confidence interval contains zero.' : 'Interval excludes zero.'}
+          </p>
         </div>
 
-        {/* Gate 5: Bayes */}
+        {/* Gate 4: Bayes */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-slate-700 block font-black">4. Bayesian</span>
-          <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-            <XCircle className="h-4 w-4" /> Reverses Order
+          <div className={`flex items-center gap-1.5 font-bold text-xs ${isFlipped ? 'text-rose-800' : 'text-emerald-800'}`}>
+            {isFlipped ? <XCircle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {isFlipped ? 'Reverses Order' : 'Order Holds'} ({(probABetter * 100).toFixed(1)}%)
           </div>
-          <p className="text-xs text-slate-800 font-semibold leading-normal">Prior reverses the apparent winner.</p>
+          <p className="text-xs text-slate-800 font-semibold leading-normal">
+            {isFlipped ? 'Prior reverses the apparent winner.' : 'Prior preserves the slice ordering.'}
+          </p>
         </div>
 
-        {/* Gate 6: Trend */}
+        {/* Gate 5: Trend */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-slate-700 block font-black">5. Seasonality</span>
-          <div className="flex items-center gap-1.5 font-bold text-xs text-emerald-800">
-            <CheckCircle2 className="h-4 w-4" /> Valid Prior
+          <div className={`flex items-center gap-1.5 font-bold text-xs ${regimeBreak ? 'text-rose-800' : 'text-emerald-800'}`}>
+            {regimeBreak ? <XCircle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {regimeBreak ? 'Prior Invalidated' : 'Valid Prior'}
           </div>
-          <p className="text-xs text-slate-800 font-semibold leading-normal">No regime break detected in May.</p>
+          <p className="text-xs text-slate-800 font-semibold leading-normal">
+            {regimeBreak ? 'Regime break — history is not representative.' : 'No regime break detected.'}
+          </p>
         </div>
       </div>
 
@@ -121,66 +147,6 @@ export default function Section8Synthesis({
         </p>
       </div>
 
-      {/* Gut check contrast */}
-      <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 space-y-2">
-        <h4 className="font-sans text-xs font-bold uppercase tracking-widest text-slate-600">
-          Your Intuition vs Analytical Discipline
-        </h4>
-        <div className="flex items-start gap-4">
-          <div className="font-mono text-xs space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-600 font-semibold">Your Initial Gut Answer:</span>
-              <strong className="text-slate-900 font-bold">
-                {state.userGutAnswer === 'reorder'
-                  ? 'Yes, reorder ($12.60 vs $7.60)'
-                  : state.userGutAnswer === 'dont'
-                  ? 'No, hold (noise / thin slice)'
-                  : 'Not answered'}
-              </strong>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-slate-600 font-semibold">Rigorous Procedure Output:</span>
-              <strong className="text-rose-600 font-bold uppercase">{verdictTitle}</strong>
-            </div>
-          </div>
-        </div>
-        {state.userGutAnswer === 'reorder' && (
-          <p className="text-xs text-slate-800 font-semibold italic pt-1.5 border-t border-slate-200 leading-relaxed">
-            * The standard t-test p = 0.033 tricked you! This is the core trap. Apparent gaps in thin slices are statistical artifacts of heavy tails and clustered visits. The procedure saved you from shipping a harmful layout shift.
-          </p>
-        )}
-        {state.userGutAnswer === 'dont' && (
-          <p className="text-xs text-slate-800 font-semibold italic pt-1.5 border-t border-slate-200 leading-relaxed">
-            * Excellent! Your statistical discipline was spot on. You correctly suspected that apparent local gaps in directory slices are usually thin-slice coin flips.
-          </p>
-        )}
-      </div>
-
-      {/* Unconditional Honesty Gate: What we did NOT establish */}
-      <div className="rounded-xl border border-slate-900/10 bg-slate-900 text-slate-200 p-6 space-y-4">
-        <div className="flex items-center gap-2 text-rose-400">
-          <HelpCircle className="h-5 w-5" />
-          <h4 className="font-sans text-xs font-black uppercase tracking-widest text-rose-400">
-            Crucial: What We Did NOT Establish
-          </h4>
-        </div>
-        
-        <p className="text-xs text-slate-300 leading-relaxed">
-          As professional analysts, we must explicitly state the boundaries of our conclusions. This procedure did <strong>not</strong> establish:
-        </p>
-
-        <ul className="list-disc pl-5 text-xs text-slate-300 space-y-2 leading-relaxed">
-          <li>
-            <strong className="text-white">Causality:</strong> The data analyzed is purely observational. There is no controlled random assignment (A/B testing). Because position is assigned deterministically by auction parameters, we cannot declare that moving partner Cedar to position 2 will result in a $12.60 EPC.
-          </li>
-          <li>
-            <strong className="text-white">Cost Attribution:</strong> CPV (Cost Per Visit) is recorded as a macro cell aggregate. We cannot trace the exact cost of individual clicks or attribute a single search clickouts CPC back to a single visitor's journey.
-          </li>
-          <li>
-            <strong className="text-white">Stability:</strong> Slice metrics change month-by-month as competitor auctions shift. What holds in May 2026 may represent transient seasonal noise. Always run a holdout test to confirm long-term system stability before executing structural bidding changes.
-          </li>
-        </ul>
-      </div>
     </section>
   );
 }

@@ -8,6 +8,8 @@ interface Section6TrendProps {
   dispatch: (action: Action) => void;
   trendSeries: TrendDataPoint[];
   isDefault: boolean;
+  variant?: 'page' | 'explore';
+  onExplore?: () => void;
 }
 
 export default function Section6Trend({
@@ -15,39 +17,27 @@ export default function Section6Trend({
   dispatch,
   trendSeries,
   isDefault,
+  variant = 'page',
+  onExplore,
 }: Section6TrendProps) {
   // Run trend analytics
-  let trendStats: TrendResult;
-
-  if (isDefault && !state.trend.regimeBreak) {
-    // Canonical default values (§3.1)
-    trendStats = {
-      nDays: 31,
-      latestDate: '2026-05-30',
-      dow: 6, // Saturday
-      latest: 5.54,
-      monthMean: 5.86,
-      monthStd: 1.68,
-      bandLo: 2.50,
-      bandHi: 9.22,
-      withinBand: true,
-      dowMean: 5.90,
-      dowStd: 1.65,
-      dowWithin: true,
-      recentMean: 5.14,
-      priorMean: 5.92,
-      regimeZ: -1.22,
-      regimeBreak: false,
-    };
-  } else {
-    trendStats = trendCheck(trendSeries, { recentDays: state.trend.recentDays });
-  }
+  // Always computed from the series. The default series is the real 91-day Bing history, so
+  // this yields the canonical values (latest 5.536 on 2026-05-30, band [2.503, 9.222],
+  // regimeZ -1.218, no break). The old hardcoded branch also disagreed with App.tsx, which
+  // ran trendCheck with no override — so the header cascade and this panel could differ.
+  const trendStats: TrendResult = trendCheck(trendSeries, { recentDays: state.trend.recentDays });
 
   const isGated = trendStats.regimeBreak || !trendStats.withinBand;
 
   const gateResult = {
     status: (isGated ? 'warn' : 'pass') as 'warn' | 'pass',
-    title: isGated ? 'REGIME BREAK DETECTED' : 'TREND VALID',
+    // Two distinct conditions share this gate; naming both "REGIME BREAK DETECTED" made the
+    // banner contradict the output chip, which prints regimeBreak = FALSE.
+    title: trendStats.regimeBreak
+      ? 'REGIME BREAK DETECTED'
+      : !trendStats.withinBand
+        ? 'LATEST DAY OUTSIDE NORMAL BAND'
+        : 'TREND VALID',
     description: isGated
       ? `Out-of-bounds or level shift detected: ${
           trendStats.regimeBreak
@@ -65,12 +55,14 @@ export default function Section6Trend({
         )}) sits safely within the 2σ monthly band. The prior month remains a representative anchor.`,
   };
 
-  // SVG Line coordinates mapping
-  // X: 31 days mapped to [40, 480]
+  // SVG Line coordinates mapping.
+  // X: the FULL series (91 days) mapped to [40, 480]. This used to hardcode idx/30, so with
+  // a 91-day series two-thirds of the points — including the recent days where a regime break
+  // is injected — rendered off the right edge and were clipped. The break was invisible
+  // because the broken days were literally off-chart.
   // Y: EPC value from 0 to 12.0 mapped to [170, 20]
-  const mapDateToSvgX = (idx: number) => {
-    return 40 + (idx / 30) * 440;
-  };
+  const nDays = trendSeries.length;
+  const mapDateToSvgX = (idx: number) => 40 + (idx / Math.max(1, nDays - 1)) * 440;
 
   const mapValToSvgY = (val: number) => {
     const minVal = 0.0;
@@ -86,11 +78,31 @@ export default function Section6Trend({
   const yBandLo = mapValToSvgY(trendStats.bandLo);
   const yBandHi = mapValToSvgY(trendStats.bandHi);
 
+  // The regime test's actual evidence: the recent-window mean vs the prior-window mean.
+  // A break is a LEVEL SHIFT between these two, which a ±2σ band can hide (the shifted days
+  // inflate the band). Drawing both levels makes the shift the z-test detects visible even
+  // when no single point crosses the band.
+  const splitIdx = Math.max(1, nDays - state.trend.recentDays);
+  const xSplit = mapDateToSvgX(splitIdx);
+  const yPrior = mapValToSvgY(trendStats.priorMean);
+  const yRecent = mapValToSvgY(trendStats.recentMean);
+  const broke = trendStats.regimeBreak;
+
+  const fmtDate = (iso: string) => {
+    const [, m, d] = iso.split('-').map(Number);
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1];
+    return `${mon} ${d}`;
+  };
+  const tickIdx = nDays > 1 ? [0, Math.floor(nDays / 3), Math.floor((2 * nDays) / 3), nDays - 1] : [0];
+
   return (
     <SectionFrame
       id="section-trend"
       title="§ 6 · Trend — Is the Prior Even Valid?"
       stepBadge="Procedure Step 4"
+      variant={variant}
+      onExplore={onExplore}
+      exploreHint="Inject a regime break or change the seasonality, and watch it invalidate the prior that § 5 relied on."
       inputChipText={`Historical daily EPC series (n_days = ${trendStats.nDays})`}
       outputChipText={`Trend validity checked (regime_z = ${trendStats.regimeZ.toFixed(2)} | regimeBreak = ${
         trendStats.regimeBreak ? 'TRUE' : 'FALSE'
@@ -157,7 +169,6 @@ export default function Section6Trend({
               max="1.5"
               step="0.05"
               value={state.trend.dowAmplitude}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({
                   type: 'SET_TREND',
@@ -182,7 +193,6 @@ export default function Section6Trend({
               max="10"
               step="1"
               value={state.trend.recentDays}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({ type: 'SET_TREND', payload: { recentDays: parseInt(e.target.value) } })
               }
@@ -207,77 +217,107 @@ export default function Section6Trend({
             {/* SVG Time Series Plot */}
             <div className="relative mt-4 h-52 bg-slate-50 border border-slate-200 rounded-lg p-2 overflow-hidden">
               <svg width="100%" height="100%" viewBox="0 0 500 180" preserveAspectRatio="none">
-                {/* Shaded 2σ Band Area */}
+                {/* Shaded 2σ Band Area (the naive detector — kept light, it is not the star) */}
+                <rect x="40" y={yBandHi} width="440" height={yBandLo - yBandHi} fill="#bfdbfe" opacity="0.25" />
+
+                {/* Recent-window shading — where a break is injected */}
                 <rect
-                  x="40"
-                  y={yBandHi}
-                  width="440"
-                  height={yBandLo - yBandHi}
-                  fill="#bfdbfe"
-                  opacity="0.3"
+                  x={xSplit}
+                  y="15"
+                  width={480 - xSplit}
+                  height={155}
+                  fill={broke ? '#fecaca' : '#e2e8f0'}
+                  opacity="0.35"
                 />
+                <line x1={xSplit} y1="15" x2={xSplit} y2="170" stroke="#94a3b8" strokeWidth="1" strokeDasharray="2 3" />
 
-                {/* Grid line helper */}
+                {/* Grid + band border lines */}
                 <line x1="40" y1={mapValToSvgY(0)} x2="480" y2={mapValToSvgY(0)} stroke="#e2e8f0" strokeWidth="1" />
-
-                {/* Shaded band border lines */}
                 <line x1="40" y1={yBandLo} x2="480" y2={yBandLo} stroke="#3b82f6" strokeWidth="1" strokeDasharray="3 3" />
                 <line x1="40" y1={yBandHi} x2="480" y2={yBandHi} stroke="#3b82f6" strokeWidth="1" strokeDasharray="3 3" />
-
-                {/* Shaded band labels */}
-                <text x="50" y={yBandHi - 4} fill="#1d4ed8" className="font-mono text-[10px] font-bold">
-                  +2σ: ${trendStats.bandHi.toFixed(2)}
+                <text x="46" y={yBandHi - 3} fill="#1d4ed8" className="font-mono text-[9px] font-bold">
+                  +2σ ${trendStats.bandHi.toFixed(1)}
                 </text>
-                <text x="50" y={yBandLo + 12} fill="#1d4ed8" className="font-mono text-[10px] font-bold">
-                  -2σ: ${trendStats.bandLo.toFixed(2)}
+                <text x="46" y={yBandLo + 11} fill="#1d4ed8" className="font-mono text-[9px] font-bold">
+                  −2σ ${trendStats.bandLo.toFixed(1)}
                 </text>
 
-                {/* Historical Series Line */}
-                <polyline
-                  fill="none"
-                  stroke="#475569"
-                  strokeWidth="2"
-                  points={pointsStr}
-                />
-
-                {/* Day Dots */}
+                {/* Historical Series Line + dots */}
+                <polyline fill="none" stroke="#475569" strokeWidth="1.5" points={pointsStr} opacity="0.85" />
                 {trendSeries.map((p, idx) => {
-                  const x = mapDateToSvgX(idx);
-                  const y = mapValToSvgY(p.value);
                   const isLatest = idx === trendSeries.length - 1;
-                  const isRecent = idx >= trendSeries.length - state.trend.recentDays;
-
+                  const isRecent = idx >= splitIdx;
                   return (
                     <circle
                       key={idx}
-                      cx={x}
-                      cy={y}
-                      r={isLatest ? 5 : 3.5}
-                      fill={isLatest ? '#f43f5e' : isRecent && state.trend.regimeBreak ? '#f59e0b' : '#475569'}
+                      cx={mapDateToSvgX(idx)}
+                      cy={mapValToSvgY(p.value)}
+                      r={isLatest ? 4.5 : 2.5}
+                      fill={isLatest ? '#f43f5e' : isRecent && broke ? '#dc2626' : '#64748b'}
                       className="cursor-help"
                     >
-                      <title>{`Day ${idx + 1} (${p.date}): $${p.value.toFixed(2)} EPC`}</title>
+                      <title>{`${p.date}: $${p.value.toFixed(2)} EPC`}</title>
                     </circle>
                   );
                 })}
+
+                {/* THE BREAK EVIDENCE: prior-window level vs recent-window level */}
+                <line x1="40" y1={yPrior} x2={xSplit} y2={yPrior} stroke="#0f766e" strokeWidth="2.5" />
+                <line
+                  x1={xSplit}
+                  y1={yRecent}
+                  x2="480"
+                  y2={yRecent}
+                  stroke={broke ? '#dc2626' : '#0f766e'}
+                  strokeWidth="2.5"
+                />
+                {/* the level shift itself, drawn as a labelled vertical jump */}
+                <line
+                  x1={xSplit}
+                  y1={yPrior}
+                  x2={xSplit}
+                  y2={yRecent}
+                  stroke={broke ? '#dc2626' : '#64748b'}
+                  strokeWidth={broke ? 3 : 1.5}
+                  strokeDasharray={broke ? '0' : '3 3'}
+                  markerEnd="url(#arrowhead)"
+                />
+                <defs>
+                  <marker id="arrowhead" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+                    <path d="M0,0 L6,3 L0,6 Z" fill={broke ? '#dc2626' : '#64748b'} />
+                  </marker>
+                </defs>
+                <text x="44" y={yPrior - 4} fill="#0f766e" className="font-mono text-[9px] font-bold">
+                  history ${trendStats.priorMean.toFixed(2)}
+                </text>
+                <text
+                  x={xSplit + 5}
+                  y={yRecent + (yRecent < yPrior ? -4 : 12)}
+                  fill={broke ? '#b91c1c' : '#0f766e'}
+                  className="font-mono text-[9px] font-bold"
+                >
+                  recent ${trendStats.recentMean.toFixed(2)}
+                </text>
 
                 {/* Bottom line axis */}
                 <line x1="30" y1="170" x2="490" y2="170" stroke="#cbd5e1" strokeWidth="1.5" />
               </svg>
 
-              {state.trend.regimeBreak && (
-                <div className="absolute top-2 left-[50%] -translate-x-[50%] bg-amber-100 border border-amber-300 text-amber-800 font-sans text-xs font-bold uppercase px-2.5 py-1 rounded-full shadow-sm flex items-center gap-1">
-                  <AlertTriangle className="h-3 w-3" /> Shift Active (Z = {trendStats.regimeZ.toFixed(2)})
+              {broke && (
+                <div className="absolute top-2 left-[50%] -translate-x-[50%] bg-rose-100 border border-rose-300 text-rose-800 font-sans text-xs font-bold uppercase px-2.5 py-1 rounded-full shadow-sm flex items-center gap-1">
+                  <AlertTriangle className="h-3 w-3" /> Level shift{' '}
+                  {(trendStats.recentMean - trendStats.priorMean >= 0 ? '+' : '') +
+                    (trendStats.recentMean - trendStats.priorMean).toFixed(2)}{' '}
+                  (z = {trendStats.regimeZ.toFixed(2)})
                 </div>
               )}
             </div>
 
-            {/* Axis day ticks */}
-            <div className="mt-1 flex justify-between px-10 font-mono text-xs font-semibold text-slate-600">
-              <span>May 1 (Fri)</span>
-              <span>May 10 (Sun)</span>
-              <span>May 20 (Wed)</span>
-              <span>May 31 (Sun)</span>
+            {/* Axis day ticks — derived from the actual series (Mar–May, 91 days) */}
+            <div className="mt-1 flex justify-between px-10 font-mono text-[11px] font-semibold text-slate-600">
+              {tickIdx.map((i) => (
+                <span key={i}>{trendSeries[i] ? fmtDate(trendSeries[i].date) : ''}</span>
+              ))}
             </div>
           </div>
 

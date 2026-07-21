@@ -1,0 +1,129 @@
+{
+ "_note": "Calibration constants measured from the Bing / May-2026 slice. The generator is parameterised by these; no rows are shipped.",
+ "sliceN": 5517,
+ "zeroShare": 0.7863,
+ "skew": 5.2063,
+ "mean": 5.0933,
+ "icc": 0.2151,
+ "mbar": 1.3092,
+ "visits": 4214,
+ "partners": [
+  {
+   "name": "NorthStar Bank",
+   "n": 1367,
+   "share": 0.24778,
+   "epc": 3.6118
+  },
+  {
+   "name": "BlueRiver Checking",
+   "n": 1226,
+   "share": 0.222222,
+   "epc": 4.5594
+  },
+  {
+   "name": "Summit Direct",
+   "n": 767,
+   "share": 0.139025,
+   "epc": 5.8208
+  },
+  {
+   "name": "Evergreen Rewards Bank",
+   "n": 652,
+   "share": 0.11818,
+   "epc": 2.8213
+  },
+  {
+   "name": "Cedar Business Bank",
+   "n": 522,
+   "share": 0.094617,
+   "epc": 7.6
+  },
+  {
+   "name": "HarborOne Digital",
+   "n": 286,
+   "share": 0.05184,
+   "epc": 4.5678
+  },
+  {
+   "name": "GreenLeaf Savings",
+   "n": 270,
+   "share": 0.04894,
+   "epc": 4.1177
+  },
+  {
+   "name": "Summit Direct Business",
+   "n": 237,
+   "share": 0.042958,
+   "epc": 12.6
+  },
+  {
+   "name": "Metro SMB Banking",
+   "n": 152,
+   "share": 0.027551,
+   "epc": 11.7751
+  },
+  {
+   "name": "HarborOne Business",
+   "n": 38,
+   "share": 0.006888,
+   "epc": 2.8153
+  }
+ ],
+ "positionMatrix": {
+  "BlueRiver Checking": [
+   1
+  ],
+  "Cedar Business Bank": [
+   1
+  ],
+  "Evergreen Rewards Bank": [
+   2
+  ],
+  "GreenLeaf Savings": [
+   3
+  ],
+  "HarborOne Business": [
+   4
+  ],
+  "HarborOne Digital": [
+   4
+  ],
+  "Metro SMB Banking": [
+   3
+  ],
+  "NorthStar Bank": [
+   1,
+   2,
+   3
+  ],
+  "Summit Direct": [
+   1,
+   2
+  ],
+  "Summit Direct Business": [
+   2
+  ]
+ },
+ "visitSizeDist": [
+  0.7575,
+  0.1963,
+  0.0271,
+  0.018,
+  0.0012
+ ],
+ "trend": {
+  "days": 91,
+  "base": 5.8625,
+  "dowOffsets": [
+   0.0065,
+   -0.2108,
+   0.1913,
+   0.2473,
+   0.0067,
+   -0.2804,
+   0.0394
+  ],
+  "noiseSd": 1.67,
+  "startDate": "2026-03-01"
+ }
+}

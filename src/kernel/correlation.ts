@@ -1,93 +1,55 @@
 /**
- * Correlation utilities (Pearson and Spearman) with tie-corrected ranks and p-values.
+ * Pearson correlation, used in § 2 to DETECT correlated visits: correlate two click-outs that
+ * share a visit against two that don't. Same-visit pairs move together (r ≈ 0.58 on the real
+ * slice); random pairs don't (r ≈ 0). That contrast is the intra-class correlation the design
+ * effect is built on.
  */
 
-import { studentTCdf } from './tests';
-
-export interface CorrelationResult {
-  rho: number;
-  pValue: number;
-}
-
-/**
- * Computes Pearson correlation coefficient and its two-sided p-value.
- */
-export function pearson(x: number[], y: number[]): CorrelationResult {
+export function pearson(x: number[], y: number[]): number {
   const n = x.length;
-  if (n < 3) return { rho: 0, pValue: 1 };
-
-  const meanX = x.reduce((a, b) => a + b, 0) / n;
-  const meanY = y.reduce((a, b) => a + b, 0) / n;
-
-  let num = 0;
-  let denX = 0;
-  let denY = 0;
-
+  if (n < 2) return 0;
+  let mx = 0;
+  let my = 0;
   for (let i = 0; i < n; i++) {
-    const dx = x[i] - meanX;
-    const dy = y[i] - meanY;
-    num += dx * dy;
-    denX += dx * dx;
-    denY += dy * dy;
+    mx += x[i];
+    my += y[i];
   }
-
-  if (denX === 0 || denY === 0) {
-    return { rho: 0, pValue: 1 };
+  mx /= n;
+  my /= n;
+  let sxy = 0;
+  let sxx = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = x[i] - mx;
+    const dy = y[i] - my;
+    sxy += dx * dy;
+    sxx += dx * dx;
+    syy += dy * dy;
   }
-
-  const rho = num / Math.sqrt(denX * denY);
-  
-  // Bound rho
-  const boundedRho = Math.max(-0.9999, Math.min(0.9999, rho));
-
-  // t = rho * sqrt((n - 2) / (1 - rho^2))
-  const t = boundedRho * Math.sqrt((n - 2) / (1 - boundedRho * boundedRho));
-  const pValue = 2 * (1 - studentTCdf(Math.abs(t), n - 2));
-
-  return {
-    rho,
-    pValue: isNaN(pValue) ? 1 : pValue,
-  };
+  if (sxx === 0 || syy === 0) return 0;
+  return sxy / Math.sqrt(sxx * syy);
 }
 
-/**
- * Helper to assign midranks to an array (handles ties correctly).
- */
-export function assignMidranks(arr: number[]): number[] {
-  const n = arr.length;
-  const entries = arr.map((val, idx) => ({ val, idx }));
-  
-  // Sort ascending
-  entries.sort((a, b) => a.val - b.val);
-
-  const ranks = new Array<number>(n);
+/** Fractional ranks with ties averaged (midranks). */
+export function ranks(a: number[]): number[] {
+  const order = a.map((v, i) => [v, i] as [number, number]).sort((p, q) => p[0] - q[0]);
+  const r = new Array<number>(a.length);
   let i = 0;
-  while (i < n) {
-    let j = i + 1;
-    while (j < n && entries[j].val === entries[i].val) {
-      j++;
-    }
-    
-    // Midrank formula
-    const midrank = (i + 1 + j) / 2;
-    for (let k = i; k < j; k++) {
-      ranks[entries[k].idx] = midrank;
-    }
+  while (i < order.length) {
+    let j = i;
+    while (j < order.length && order[j][0] === order[i][0]) j++;
+    const mid = (i + j - 1) / 2 + 1; // 1-based average rank
+    for (let k = i; k < j; k++) r[order[k][1]] = mid;
     i = j;
   }
-
-  return ranks;
+  return r;
 }
 
 /**
- * Computes Spearman rank correlation coefficient and its two-sided p-value.
+ * Spearman rank correlation = Pearson on the ranks. Measures MONOTONIC association, so it is
+ * unmoved by outliers and by monotonic non-linearity — where Pearson (which only sees straight
+ * lines) breaks. Its own weakness is heavy ties (e.g. 79% zeros), which flatten the ranks.
  */
-export function spearman(x: number[], y: number[]): CorrelationResult {
-  const n = x.length;
-  if (n < 3) return { rho: 0, pValue: 1 };
-
-  const rankX = assignMidranks(x);
-  const rankY = assignMidranks(y);
-
-  return pearson(rankX, rankY);
+export function spearman(x: number[], y: number[]): number {
+  return pearson(ranks(x), ranks(y));
 }

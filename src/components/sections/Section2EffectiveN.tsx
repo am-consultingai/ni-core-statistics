@@ -1,23 +1,33 @@
 import { useState } from 'react';
 import { Play, RotateCcw, AlertCircle } from 'lucide-react';
-import { ClusterStats, designEffect } from '../../kernel/cluster';
+import { ClusterStats } from '../../kernel/cluster';
+import { VisitPairs } from '../../state/derive';
+import { ShapeStats } from '../../kernel/shape';
 import { AppState, Action } from '../../state/store';
+import { runAaCalibration as runAa } from '../../kernel/aacalibration';
 import { createRng } from '../../kernel/rng';
-import { studentTCdf } from '../../kernel/tests';
 import SectionFrame from '../SectionFrame';
 
 interface Section2EffectiveNProps {
   state: AppState;
   dispatch: (action: Action) => void;
   clusterStats: ClusterStats;
+  shapeStats: ShapeStats;
+  visitPairs: VisitPairs;
   isDefault: boolean;
+  variant?: 'page' | 'explore';
+  onExplore?: () => void;
 }
 
 export default function Section2EffectiveN({
   state,
   dispatch,
   clusterStats,
+  shapeStats,
+  visitPairs,
   isDefault,
+  variant = 'page',
+  onExplore,
 }: Section2EffectiveNProps) {
   const [isRunningAa, setIsRunningAa] = useState(false);
 
@@ -33,95 +43,37 @@ export default function Section2EffectiveN({
       : 'Intraclass Correlation is near zero. Row-level observation independence holds.',
   };
 
-  // Run the 300-round A/A calibration simulator in-browser
+  // Run the A/A calibration. Explicit, user-triggered, and delegated to the kernel —
+  // the previous inline version incremented the OUTER loop variable in its inner loop
+  // (`for (let c = 0; c < clicksPerVisit; v++)`), so every row landed in a single cluster,
+  // designEffect returned deff = 1, and the naive and cluster tests were identical by
+  // construction. The demonstration could not fire.
   const runAaCalibration = () => {
     setIsRunningAa(true);
     dispatch({ type: 'RESET_AA_STATS' });
     dispatch({ type: 'SET_AA_ACTIVE', payload: true });
 
-    // Use a separate local seeded RNG so it is fully deterministic
-    const simRng = createRng(101);
-    const rounds = 300;
-    
-    // We will simulate splitting a population into two arbitrary groups 300 times
-    // Let's model a clustered population matching the current clicks-per-visit and ICC
-    const icc = state.cluster.icc;
-    const clicksPerVisit = state.cluster.clicksPerVisit;
-    const n = 1000; // smaller size to keep loop ultra-fast
-
-    let naiveRejects = 0;
-    let clusterRejects = 0;
-
-    // Simulate 300 rounds
+    // Yield a frame so the "running" state paints before the ~50 ms of work.
     setTimeout(() => {
-      for (let round = 0; round < rounds; round++) {
-        // Generate two arms under H0 (true effect = 0)
-        const generateArm = (size: number) => {
-          const vals: number[] = [];
-          const cls: string[] = [];
-          const numVisits = Math.ceil(size / clicksPerVisit);
-          
-          for (let v = 0; v < numVisits; v++) {
-            const clId = `v_${round}_${v}`;
-            const clusterVal = simRng.nextNormal(0, 1.0);
-            
-            for (let c = 0; c < clicksPerVisit; v++) {
-              if (vals.length >= size) break;
-              const indVal = simRng.nextNormal(0, 1.0);
-              // Correlated value + zero inflation
-              const isZero = simRng.next() < 0.78;
-              let revenue = 0;
-              if (!isZero) {
-                const combined = clusterVal * Math.sqrt(icc) + indVal * Math.sqrt(1 - icc);
-                revenue = Math.max(0.1, Math.exp(2.0 + combined * 1.1));
-              }
-              vals.push(revenue);
-              cls.push(clId);
-            }
-          }
-          return { vals, cls };
-        };
-
-        const armA = generateArm(250);
-        const armB = generateArm(250);
-
-        // Naive row-level t-test
-        const meanA = armA.vals.reduce((a, b) => a + b, 0) / armA.vals.length;
-        const meanB = armB.vals.reduce((a, b) => a + b, 0) / armB.vals.length;
-
-        const varA = armA.vals.reduce((sum, v) => sum + Math.pow(v - meanA, 2), 0) / (armA.vals.length - 1);
-        const varB = armB.vals.reduce((sum, v) => sum + Math.pow(v - meanB, 2), 0) / (armB.vals.length - 1);
-
-        const naiveT = (meanA - meanB) / Math.sqrt(varA / armA.vals.length + varB / armB.vals.length);
-        const naiveDf = armA.vals.length + armB.vals.length - 2;
-        const naivePValue = 2 * (1 - studentTCdf(Math.abs(naiveT), naiveDf));
-
-        if (naivePValue < 0.05) {
-          naiveRejects++;
-        }
-
-        // Cluster design effect-scaled t-test
-        const deffStatsA = designEffect(armA.vals, armA.cls);
-        const deffStatsB = designEffect(armB.vals, armB.cls);
-
-        const se2A = (varA / armA.vals.length) * deffStatsA.deff;
-        const se2B = (varB / armB.vals.length) * deffStatsB.deff;
-
-        const clusterT = (meanA - meanB) / Math.sqrt(se2A + se2B);
-        const clusterDf = deffStatsA.nEff + deffStatsB.nEff - 2;
-        const clusterPValue = 2 * (1 - studentTCdf(Math.abs(clusterT), clusterDf));
-
-        if (clusterPValue < 0.05) {
-          clusterRejects++;
-        }
-
-        dispatch({
-          type: 'RECORD_AA_RESULT',
-          payload: { naiveReject: naivePValue < 0.05, clusterReject: clusterPValue < 0.05 },
-        });
-      }
+      const result = runAa({
+        rounds: 300,
+        armSize: 250,
+        clicksPerVisit: state.cluster.clicksPerVisit,
+        icc: state.cluster.icc,
+        zeroShare: state.shape.zeroInflation,
+        seed: 101,
+        alpha: 0.05,
+      });
+      dispatch({
+        type: 'SET_AA_RESULT',
+        payload: {
+          rounds: result.rounds,
+          naiveRejects: result.naiveRejects,
+          clusterRejects: result.clusterRejects,
+        },
+      });
       setIsRunningAa(false);
-    }, 50);
+    }, 0);
   };
 
   const resetAa = () => {
@@ -134,7 +86,10 @@ export default function Section2EffectiveN({
       id="section-cluster"
       title="§ 2 · Effective n — Is Every Click Independent?"
       stepBadge="Procedure Step 1 (Cont.)"
-      inputChipText={`Verified shape (n = ${clusterStats.n} | skew = ${state.shape.tailShape.toFixed(1)})`}
+      variant={variant}
+      onExplore={onExplore}
+      exploreHint="Raise the clicks-per-visit or the within-visit correlation, then run the A/A test to see the naive false-positive rate climb."
+      inputChipText={`Verified shape (n = ${clusterStats.n} | skew = ${shapeStats.skew.toFixed(2)})`}
       outputChipText={`Independence checked (n_eff = ${Math.round(
         clusterStats.nEff
       )} | deff = ${clusterStats.deff.toFixed(3)})`}
@@ -155,7 +110,6 @@ export default function Section2EffectiveN({
               max="5.0"
               step="0.05"
               value={state.cluster.clicksPerVisit}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({
                   type: 'SET_CLUSTER',
@@ -164,9 +118,6 @@ export default function Section2EffectiveN({
               }
               className="mt-1 w-full accent-blue-600 disabled:opacity-50"
             />
-            {isDefault && (
-              <span className="text-[10px] text-slate-400 italic">Locked to defaults (§3.1)</span>
-            )}
           </div>
 
           {/* Slider 2: Intraclass Correlation */}
@@ -183,7 +134,6 @@ export default function Section2EffectiveN({
               max="1.0"
               step="0.01"
               value={state.cluster.icc}
-              disabled={isDefault}
               onChange={(e) =>
                 dispatch({ type: 'SET_CLUSTER', payload: { icc: parseFloat(e.target.value) } })
               }
@@ -246,6 +196,44 @@ export default function Section2EffectiveN({
       }
       visualization={
         <div className="flex flex-col h-full justify-between">
+          {/* ---- DETECT: does the first click's outcome predict the second's? ---- */}
+          <div className="mb-5">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+              <span className="font-sans text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Are visits correlated?
+              </span>
+              <span className="font-mono text-[11px] text-slate-500">
+                does the 1st click-out predict the 2nd?
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <CloudPanel
+                title="Same visit"
+                subtitle="two click-outs, one visitor"
+                r={visitPairs.sameR}
+                caption={`if the 1st converts, the 2nd converts ${(visitPairs.same.ifConv * 100).toFixed(0)}% (vs ${(visitPairs.same.ifZero * 100).toFixed(0)}% otherwise)`}
+                accent="#dc2626"
+              />
+              <CloudPanel
+                title="Different visits"
+                subtitle="clicks re-paired at random"
+                r={visitPairs.crossR}
+                caption={`the 1st tells you nothing: ${(visitPairs.cross.ifConv * 100).toFixed(0)}% vs ${(visitPairs.cross.ifZero * 100).toFixed(0)}%`}
+                accent="#64748b"
+              />
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+              Click-outs from the <strong>same visit are correlated</strong> (r ={' '}
+              {visitPairs.sameR.toFixed(2)}) — the cloud tilts, the first outcome predicts the
+              second. Re-paired across visits they aren&rsquo;t (r = {visitPairs.crossR.toFixed(2)}) —
+              a round, structureless blob. That correlation is why the rows aren&rsquo;t
+              independent; size-weighted across all {clusterStats.k.toLocaleString()} visits it is
+              the <strong>intra-class correlation, ICC = {clusterStats.icc.toFixed(3)}</strong>,
+              which drives everything below. <span className="text-slate-400">(Pearson vs Spearman,
+              and where each breaks — open the frame.)</span>
+            </p>
+          </div>
+
           <div>
             <div className="flex justify-between items-center pb-2 border-b border-slate-200">
               <span className="font-sans text-xs font-bold text-slate-700 uppercase tracking-wider">
@@ -353,5 +341,66 @@ export default function Section2EffectiveN({
         </div>
       }
     />
+  );
+}
+
+/**
+ * An illustrative correlation cloud. Generates points from a bivariate normal with the
+ * MEASURED correlation r, so it reads instantly as "correlation" (a tilted ellipse for a real
+ * correlation, a round blob for none) without the raw-revenue scatter's 79%-zero pile-up.
+ * The dashed line is the fit whose slope encodes r; the caption carries the real conditional
+ * numbers so the picture stays honest.
+ */
+function CloudPanel({
+  title,
+  subtitle,
+  r,
+  caption,
+  accent,
+}: {
+  title: string;
+  subtitle: string;
+  r: number;
+  caption: string;
+  accent: string;
+}) {
+  const rc = Math.max(-0.98, Math.min(0.98, r));
+  const rng = createRng(Math.round(Math.abs(rc) * 1000) + 3);
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < 90; i++) {
+    const x = rng.nextNormal(0, 1);
+    const y = rc * x + Math.sqrt(Math.max(0, 1 - rc * rc)) * rng.nextNormal(0, 1);
+    pts.push([x, y]);
+  }
+  const map = (v: number) => 50 + (Math.max(-2.6, Math.min(2.6, v)) / 2.6) * 40; // sd → px
+  const lineX1 = map(-2.6);
+  const lineY1 = 100 - map(rc * -2.6);
+  const lineX2 = map(2.6);
+  const lineY2 = 100 - map(rc * 2.6);
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+      <div className="flex items-baseline justify-between">
+        <div>
+          <span className="block font-sans text-[11px] font-bold text-slate-700">{title}</span>
+          <span className="block font-sans text-[9px] text-slate-400">{subtitle}</span>
+        </div>
+        <span
+          className="font-mono text-sm font-extrabold"
+          style={{ color: accent }}
+          title="r = correlation coefficient. 0 = one click-out tells you nothing about the other (independent); 1 = they move together perfectly."
+        >
+          r = {r.toFixed(2)}
+        </span>
+      </div>
+      <svg viewBox="0 0 100 100" className="mt-1.5 aspect-[3/2] w-full">
+        <rect x="6" y="6" width="88" height="88" fill="white" stroke="#e2e8f0" strokeWidth="1" />
+        <line x1={lineX1} y1={lineY1} x2={lineX2} y2={lineY2} stroke={accent} strokeWidth="1.5" strokeDasharray="3 2" opacity="0.7" />
+        {pts.map((p, i) => (
+          <circle key={i} cx={map(p[0])} cy={100 - map(p[1])} r="1.5" fill={accent} opacity="0.45" />
+        ))}
+      </svg>
+      <p className="mt-1 text-center font-sans text-[9px] leading-tight text-slate-500">{caption}</p>
+    </div>
   );
 }

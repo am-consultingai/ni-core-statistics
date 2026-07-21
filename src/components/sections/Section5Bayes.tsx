@@ -1,7 +1,7 @@
-import { motion } from 'motion/react';
-import { ArrowRight, CornerRightDown, RefreshCw, AlertTriangle } from 'lucide-react';
+import React from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { AppState, Action } from '../../state/store';
-import { posteriorFromPrior, pBetter, expectedLoss, PosteriorResult } from '../../kernel/bayes';
+import { BayesComparison, BayesEvidence, CANONICAL_PRIORS } from '../../kernel/bayes';
 import SectionFrame from '../SectionFrame';
 
 interface Section5BayesProps {
@@ -13,6 +13,21 @@ interface Section5BayesProps {
   bSe2: number;
   regimeBreak: boolean;
   isDefault: boolean;
+  bayes: BayesComparison;
+  evidence: BayesEvidence;
+  variant?: 'page' | 'explore';
+  onExplore?: () => void;
+}
+
+/** A rendered fraction: numerator over denominator with a rule between. */
+function Frac({ num, den }: { num: React.ReactNode; den: React.ReactNode }) {
+  return (
+    <span className="inline-flex flex-col items-center align-middle mx-1">
+      <span className="px-1.5 pb-0.5">{num}</span>
+      <span className="w-full border-t border-current" />
+      <span className="px-1.5 pt-0.5">{den}</span>
+    </span>
+  );
 }
 
 export default function Section5Bayes({
@@ -24,286 +39,267 @@ export default function Section5Bayes({
   bSe2,
   regimeBreak,
   isDefault,
+  bayes,
+  evidence,
+  variant = 'page',
+  onExplore,
 }: Section5BayesProps) {
-  // Canonical priors at defaults (§3.1)
-  const priorAMeanDefault = 7.85;
-  const priorASe2Default = 0.057; // calculated from n = 1445
-  const priorBMeanDefault = 10.79;
-  const priorBSe2Default = 0.024; // calculated from n = 2748
-
-  // Compute priors adjusted by priorStrength
   const strength = state.prior.strength;
-  
-  // Prior values
-  const priorAMean = isDefault ? priorAMeanDefault : 8.0;
-  const priorBMean = isDefault ? priorBMeanDefault : 10.5;
+  const usePrior = bayes.usePrior;
+  // Short partner names, used everywhere the numbers are concrete. Only the GENERAL formula
+  // presentation keeps the anonymous H / E / theta symbols.
+  const pA = state.slice.partnerA.split(' ')[0];
+  const pB = state.slice.partnerB.split(' ')[0];
 
-  // Prior variances scale inversely with strength
-  const priorASe2 = isDefault ? (priorASe2Default / strength) : (0.1 / strength);
-  const priorBSe2 = isDefault ? (priorBSe2Default / strength) : (0.1 / strength);
+  // The slider is expressed in MONTHS OF HISTORY, which is what the user is actually
+  // choosing; internally that is the prior-strength multiplier. 2 months = the real
+  // window (March + April 2026) that produced the canonical prior.
+  const BASE_MONTHS = 2;
+  const historyMonths = strength * BASE_MONTHS;
+  const histA = Math.round(CANONICAL_PRIORS.a.n * strength);
+  const histB = Math.round(CANONICAL_PRIORS.b.n * strength);
 
-  // Posterior computation
-  let postA: PosteriorResult;
-  let postB: PosteriorResult;
-  let probABetter: number;
-  let loss: { chooseA: number; chooseB: number };
+  // No recomputation here — the posterior arrives already computed so that this section
+  // and the page verdict can never disagree.
+  const probABetter = bayes.probABetter;
+  const flipped = bayes.flipped;
+  const decisive = bayes.decisive;
 
-  if (isDefault && strength === 1.0) {
-    postA = { mean: 8.14, variance: 0.054, se: 0.23, lo: 6.66, hi: 9.61 };
-    postB = { mean: 9.98, variance: 0.023, se: 0.15, lo: 8.62, hi: 11.34 };
-    probABetter = 0.04;
-    loss = { chooseA: 1.858, chooseB: 0.02 };
-  } else {
-    postA = posteriorFromPrior(priorAMean, priorASe2, aMean, aSe2);
-    postB = posteriorFromPrior(priorBMean, priorBSe2, bMean, bSe2);
-    probABetter = pBetter(postA.mean, postA.variance, postB.mean, postB.variance);
-    loss = expectedLoss(postA.mean, postA.variance, postB.mean, postB.variance);
-  }
-
-  // Check if ordering reversed between slice and posterior
-  const sliceAIsBetter = aMean > bMean;
-  const postAIsBetter = postA.mean > postB.mean;
-  const isFlipped = sliceAIsBetter !== postAIsBetter;
-
-  // Gate evaluation order
-  let status: 'pass' | 'warn' | 'fail' = 'pass';
-  let title = 'STABLE BAYESIAN ORDER';
-  let description = 'The Bayesian update confirms the slice-level order. There is no evidence of severe regression to the mean.';
-
-  if (regimeBreak) {
-    status = 'fail';
-    title = 'BACKWARD CASCADE: PRIOR INVALIDATED';
-    description = '⚠️ WARNING: Section 6 detected a regime break! The historical prior-month data is NOT representative of current performance. The posterior reversal is no longer reliable. Disregard Bayesian regression.';
-  } else if (probABetter > 0.40 && probABetter < 0.60) {
-    status = 'warn';
-    title = 'INDECISIVE POSTERIOR';
-    description = `Posterior probability of A being superior is inconclusive: ${(probABetter * 100).toFixed(1)}%. Gather more data before deciding.`;
-  } else if (isFlipped) {
-    status = 'warn';
-    title = 'REGRESSION TO THE MEAN (REVERSAL)';
-    description = `The slice-level apparent winner (SDB) reverses. The posterior means place Cedar ($${postB.mean.toFixed(2)}) significantly above Summit ($${postA.mean.toFixed(2)}). The apparent gap in the slice was a regression-to-the-mean trap. Do NOT reorder.`;
-  }
-
-  // SVG Coordinates mapping
-  // We represent EPC from $5.00 to $14.00 on X-axis mapped to [50, 450]
-  const mapEpcToSvgX = (val: number) => {
-    const minVal = 5.0;
-    const maxVal = 14.0;
-    return 50 + ((val - minVal) / (maxVal - minVal)) * 400;
-  };
-
-  const xSliceA = mapEpcToSvgX(aMean);
-  const xSliceB = mapEpcToSvgX(bMean);
-
-  const xPriorA = mapEpcToSvgX(priorAMean);
-  const xPriorB = mapEpcToSvgX(priorBMean);
-
-  const xPostA = mapEpcToSvgX(postA.mean);
-  const xPostB = mapEpcToSvgX(postB.mean);
+  // Gate order matters: a regime break invalidates the prior outright; otherwise
+  // indecision is tested BEFORE reversal.
+  const gateResult = regimeBreak
+    ? {
+        status: 'fail' as const,
+        title: 'BACKWARD CASCADE: PRIOR INVALIDATED',
+        description:
+          '§ 6 detected a regime break, so the history feeding this prior is not representative of the present. The posterior below — and any reversal it shows — cannot be trusted.',
+      }
+    : !usePrior
+      ? {
+          status: 'warn' as const,
+          title: 'NO PRIOR APPLIED',
+          description:
+            'With no prior the posterior is just the thin slice again. Select a prior source to borrow strength from history.',
+        }
+      : probABetter > 0.4 && probABetter < 0.6
+        ? {
+            status: 'warn' as const,
+            title: 'INDECISIVE POSTERIOR',
+            description: `P(${pA} better) = ${(probABetter * 100).toFixed(1)}% — close to a coin-flip even after borrowing history. Hold and gather more data.`,
+          }
+        : flipped && decisive
+          ? {
+              status: 'fail' as const,
+              title: 'REGRESSION TO THE MEAN (REVERSAL)',
+              description: `Anchored on history the ordering reverses: P(${pA} better) = ${(probABetter * 100).toFixed(1)}%. The apparent slice win was regression to the mean. Do NOT reorder.`,
+            }
+          : {
+              status: 'pass' as const,
+              title: 'ORDERING HOLDS',
+              description: `The posterior preserves the slice ordering, P(${pA} better) = ${(probABetter * 100).toFixed(1)}%. A defensible case to act — size the impact first.`,
+            };
 
   return (
     <SectionFrame
       id="section-bayes"
       title="§ 5 · Bayesian Update — Does the Signal Survive a Prior?"
       stepBadge="Procedure Step 3"
-      inputChipText={`Resolved significance (coinFlip = TRUE | slice_A = $${aMean.toFixed(2)} | slice_B = $${bMean.toFixed(2)})`}
-      outputChipText={`Posterior resolved (flipped = ${isFlipped ? 'TRUE' : 'FALSE'} | P(A>B) = ${(probABetter * 100).toFixed(1)}%)`}
-      gateResult={{ status, title, description }}
+      variant={variant}
+      onExplore={onExplore}
+      exploreHint="Add or remove months of history and watch the prior pull the thin slice back — sometimes reversing the ranking."
+      inputChipText={`Slice estimates in (${pA} = $${aMean.toFixed(2)}, ${pB} = $${bMean.toFixed(2)})`}
+      outputChipText={`Posterior resolved (flipped = ${flipped ? 'TRUE' : 'FALSE'} | P(${pA}>${pB}) = ${(probABetter * 100).toFixed(1)}%)`}
+      gateResult={gateResult}
       controls={
         <div className="space-y-4 text-xs">
-          {/* Prior Source selection */}
-          <div>
-            <span className="font-semibold text-slate-700 block">Prior Month Source</span>
-            <select
-              value={state.prior.source}
-              disabled={isDefault}
-              onChange={(e) =>
-                dispatch({
-                  type: 'SET_PRIOR',
-                  payload: { source: e.target.value as any },
-                })
-              }
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 focus:outline-none focus:border-blue-500 disabled:opacity-50"
-            >
-              <option value="prior-month">Calibrated Prior Month (Reference)</option>
-              <option value="other-slice">Wider Slice Prior (Global Organic)</option>
-              <option value="none">No Prior (Uniform / Uninformative)</option>
-            </select>
+          <div className="rounded-md border border-emerald-200 bg-emerald-50/60 p-2.5">
+            <span className="font-semibold text-slate-700">Prior = this partner&rsquo;s history</span>
+            <p className="mt-1 text-[10px] leading-snug text-slate-600">
+              Each partner&rsquo;s own past click-outs in this channel, before the drill-down month.
+              That is the only prior used — no assumptions are invented.
+            </p>
           </div>
 
-          {/* Slider: Prior strength */}
-          <div>
+          <div className="border-t border-slate-100 pt-2">
             <div className="flex justify-between font-medium">
-              <span className="text-slate-700">Prior Weight (Historical confidence)</span>
+              <span className="text-slate-700">History included</span>
               <span className="font-mono font-bold text-blue-600">
-                {state.prior.strength.toFixed(2)}x
+                {historyMonths.toFixed(1)} months
               </span>
             </div>
             <input
               type="range"
-              min="0.1"
-              max="5.0"
-              step="0.1"
-              value={state.prior.strength}
-              disabled={isDefault || state.prior.source === 'none'}
+              min="0.5"
+              max="6"
+              step="0.5"
+              value={historyMonths}
               onChange={(e) =>
                 dispatch({
                   type: 'SET_PRIOR',
-                  payload: { strength: parseFloat(e.target.value) },
+                  payload: { strength: parseFloat(e.target.value) / BASE_MONTHS },
                 })
               }
-              className="mt-1 w-full accent-blue-600 disabled:opacity-50"
+              className="mt-1 w-full accent-blue-600"
             />
+            <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-500">
+              <span>
+                {state.slice.partnerA.split(' ')[0]}: {histA.toLocaleString()} clicks
+              </span>
+              <span>
+                {state.slice.partnerB.split(' ')[0]}: {histB.toLocaleString()} clicks
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] leading-snug text-slate-400">
+              More history makes the prior more certain, so this month&rsquo;s thin slice moves the
+              answer less. {BASE_MONTHS.toFixed(1)} months is the real window (Mar&ndash;Apr 2026).
+            </p>
           </div>
 
-          <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 leading-normal">
-            <span className="font-bold text-slate-800 text-xs block">Expected Risk under Posterior</span>
-            <div className="grid grid-cols-2 gap-2 mt-1 font-mono text-xs">
-              <div className="bg-white p-1.5 rounded border border-slate-200">
-                <span className="text-slate-600 text-[10px] font-bold uppercase block">If we choose SDB:</span>
-                <strong className="text-rose-800 block mt-0.5">${loss.chooseA.toFixed(3)}/click</strong>
-                <span className="text-[10px] text-slate-500 font-medium">expected loss</span>
-              </div>
-              <div className="bg-white p-1.5 rounded border border-slate-200">
-                <span className="text-slate-600 text-[10px] font-bold uppercase block">If we choose Cedar:</span>
-                <strong className="text-emerald-800 block mt-0.5">${loss.chooseB.toFixed(3)}/click</strong>
-                <span className="text-[10px] text-slate-500 font-medium">expected loss</span>
-              </div>
+          {regimeBreak && (
+            <div className="flex gap-2 rounded-md border border-amber-300 bg-amber-50 p-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <p className="text-[10px] leading-snug text-amber-800">
+                § 6 detected a regime break — the history feeding this prior may not represent the
+                present.
+              </p>
             </div>
-          </div>
+          )}
         </div>
       }
       visualization={
-        <div className="flex flex-col h-full justify-between">
-          <div>
-            <div className="flex justify-between items-center pb-2 border-b border-slate-200">
-              <span className="font-sans text-xs font-bold text-slate-700 uppercase tracking-wider">
-                The Shrinkage Crossover Visualizer
-              </span>
-              <span className="font-mono text-xs font-bold text-slate-600">
-                Prior Month (n_p) vs Slice (n_s) → Posterior
-              </span>
-            </div>
+        <div className="flex flex-col gap-4">
+          {/* ---- THE THEOREM, THREE ALIGNED ROWS ---- */}
+          <div className="rounded-lg border border-slate-300 bg-slate-900 p-4 text-slate-100">
+            <span className="block font-sans text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              The question
+            </span>
+            <p className="mt-1 font-sans text-[13px] leading-snug text-slate-200">
+              What is the probability that <strong className="text-blue-300">{state.slice.partnerA}</strong>{' '}
+              is truly better than <strong className="text-emerald-300">{state.slice.partnerB}</strong>,
+              given what we saw this month?
+            </p>
 
-            {/* SVG tracks crossing */}
-            <div className="relative mt-4 h-52 bg-slate-900 rounded-lg p-3 overflow-hidden text-white shadow-inner">
-              <svg width="100%" height="100%" viewBox="0 0 500 160" preserveAspectRatio="none">
-                {/* Track lines */}
-                <line x1="50" y1="45" x2="450" y2="45" stroke="#334155" strokeWidth="1" strokeDasharray="3 3" />
-                <line x1="50" y1="105" x2="450" y2="105" stroke="#334155" strokeWidth="1" strokeDasharray="3 3" />
-
-                {/* SDB Track (Upper) */}
-                {/* Arrow from Slice (12.60) to Posterior (8.14) */}
-                <path
-                  d={`M ${xSliceA} 45 L ${xPostA} 45`}
-                  stroke="#ef4444"
-                  strokeWidth="3"
-                  strokeDasharray="none"
-                  markerEnd="url(#arrow-red)"
+            <div className="mt-4 space-y-3 overflow-x-auto">
+              {/* row 1 — the general formula */}
+              <div className="flex min-w-max items-center gap-x-2 font-mono text-sm">
+                <span className="w-16 shrink-0 font-sans text-[9px] uppercase text-slate-500">general</span>
+                <span className="text-amber-300">P(H | E)</span>
+                <span className="text-slate-400">=</span>
+                <Frac
+                  num={
+                    <span>
+                      <span className="text-blue-300">P(E | H)</span> ·{' '}
+                      <span className="text-emerald-300">P(H)</span>
+                    </span>
+                  }
+                  den={<span className="text-slate-400">P(E)</span>}
                 />
-                
-                {/* Cedar Track (Lower) */}
-                {/* Arrow from Slice (7.60) to Posterior (9.98) */}
-                <path
-                  d={`M ${xSliceB} 105 L ${xPostB} 105`}
-                  stroke="#10b981"
-                  strokeWidth="3"
-                  strokeDasharray="none"
-                  markerEnd="url(#arrow-green)"
-                />
+              </div>
 
-                {/* Crossing line connecting posteriors to show ordering reversal */}
-                {isFlipped && (
-                  <line
-                    x1={xPostA}
-                    y1="45"
-                    x2={xPostB}
-                    y2="105"
-                    stroke="#f59e0b"
-                    strokeWidth="2"
-                    strokeDasharray="5 4"
+              {/* row 2 — our words */}
+              <div className="flex min-w-max items-center gap-x-2 font-mono text-[11px]">
+                <span className="w-16 shrink-0 font-sans text-[9px] uppercase text-slate-500">ours</span>
+                <span className="text-amber-300">P({pA} better | this month)</span>
+                <span className="text-slate-400">=</span>
+                <Frac
+                  num={
+                    <span>
+                      <span className="text-blue-300">P(this month | {pA} better)</span> ·{' '}
+                      <span className="text-emerald-300">P({pA} better)</span>
+                    </span>
+                  }
+                  den={<span className="text-slate-400">P(this month)</span>}
+                />
+              </div>
+
+              {/* row 3 — the numbers */}
+              <div className="flex min-w-max items-center gap-x-2 font-mono text-sm">
+                <span className="w-16 shrink-0 font-sans text-[9px] uppercase text-slate-500">numbers</span>
+                <span className="font-bold text-amber-300">
+                  {(evidence.pHgivenE * 100).toFixed(1)}%
+                </span>
+                <span className="text-slate-400">=</span>
+                {usePrior ? (
+                  <Frac
+                    num={
+                      <span>
+                        <span className="text-blue-300">{evidence.pEgivenH.toFixed(6)}</span> ·{' '}
+                        <span className="text-emerald-300">{evidence.pH.toFixed(6)}</span>
+                      </span>
+                    }
+                    den={<span className="text-slate-400">{evidence.pE.toFixed(6)}</span>}
                   />
+                ) : (
+                  <span className="text-slate-400">— select a prior —</span>
                 )}
+              </div>
+            </div>
+          </div>
 
-                {/* Markers: SDB */}
-                <circle cx={xSliceA} cy="45" r="5" fill="#ef4444" title={`Slice EPC = $${aMean.toFixed(2)}`} />
-                <circle cx={xPriorA} cy="45" r="4.5" fill="#f87171" opacity="0.6" title="Prior EPC" />
-                <circle cx={xPostA} cy="45" r="6.5" fill="#2563eb" className="stroke-white stroke-2" />
+          {/* ---- THE FOUR TERMS ---- */}
+          {usePrior && (
+            <div className="rounded-lg border border-slate-200 bg-white p-3">
+              <span className="mb-2 block font-sans text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                What each number means (see the frame for how each is computed)
+              </span>
+              <table className="w-full font-mono text-[11px]">
+                <tbody>
+                  <tr className="border-b border-slate-100">
+                    <td className="py-1 pr-2 text-emerald-700 whitespace-nowrap">P({pA} ahead)</td>
+                    <td className="py-1 pr-2 font-bold text-slate-900">{evidence.pH.toFixed(6)}</td>
+                    <td className="py-1 font-sans text-slate-600">
+                      Before this month, history alone put {pA} ahead only{' '}
+                      {(evidence.pH * 100).toFixed(2)}% of the time
+                    </td>
+                  </tr>
+                  <tr className="border-b border-slate-100">
+                    <td className="py-1 pr-2 text-blue-700 whitespace-nowrap">P(month | {pA})</td>
+                    <td className="py-1 pr-2 font-bold text-slate-900">
+                      {evidence.pEgivenH.toFixed(6)}
+                    </td>
+                    <td className="py-1 font-sans text-slate-600">
+                      Chance of seeing this month if {pA} really earns more
+                    </td>
+                  </tr>
+                  <tr className="border-b border-slate-100">
+                    <td className="py-1 pr-2 text-slate-500 whitespace-nowrap">P(month | {pB})</td>
+                    <td className="py-1 pr-2 font-bold text-slate-900">
+                      {evidence.pEgivenNotH.toFixed(6)}
+                    </td>
+                    <td className="py-1 font-sans text-slate-600">
+                      Chance of seeing this month if {pB} really earns more
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 pr-2 text-slate-500 whitespace-nowrap">P(this month)</td>
+                    <td className="py-1 pr-2 font-bold text-slate-900">{evidence.pE.toFixed(6)}</td>
+                    <td className="py-1 font-sans text-slate-600">
+                      Both cases added together:{' '}
+                      {evidence.pEgivenH.toFixed(6)} × {evidence.pH.toFixed(4)} +{' '}
+                      {evidence.pEgivenNotH.toFixed(6)} × {(1 - evidence.pH).toFixed(4)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
 
-                {/* Markers: Cedar */}
-                <circle cx={xSliceB} cy="105" r="5" fill="#10b981" title={`Slice EPC = $${bMean.toFixed(2)}`} />
-                <circle cx={xPriorB} cy="105" r="4.5" fill="#34d399" opacity="0.6" title="Prior EPC" />
-                <circle cx={xPostB} cy="105" r="6.5" fill="#4f46e5" className="stroke-white stroke-2" />
-
-                {/* Arrow marker designs */}
-                <defs>
-                  <marker id="arrow-red" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444" />
-                  </marker>
-                  <marker id="arrow-green" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
-                  </marker>
-                </defs>
-
-                {/* Labels upper */}
-                <text x="35" y="32" fill="#ef4444" className="font-sans text-[11px] font-extrabold uppercase">
-                  Summit: Slice ($12.60)
-                </text>
-                <text x={xPriorA - 15} y="32" fill="#f87171" className="font-mono text-[10px] font-bold opacity-90">
-                  Prior ($7.85)
-                </text>
-                <text x={xPostA - 20} y="62" fill="#60a5fa" className="font-mono text-[11px] font-black">
-                  Posterior: $8.14
-                </text>
-
-                {/* Labels lower */}
-                <text x="35" y="123" fill="#10b981" className="font-sans text-[11px] font-extrabold uppercase">
-                  Cedar: Slice ($7.60)
-                </text>
-                <text x={xPriorB - 15} y="123" fill="#34d399" className="font-mono text-[10px] font-bold opacity-90">
-                  Prior ($10.79)
-                </text>
-                <text x={xPostB - 20} y="94" fill="#a5b4fc" className="font-mono text-[11px] font-black">
-                  Posterior: $9.98
-                </text>
-              </svg>
-
-              {isFlipped && (
-                <div className="absolute top-[50%] left-[50%] -translate-x-[50%] -translate-y-[50%] bg-slate-800 text-amber-400 font-sans text-xs font-black uppercase px-3 py-1 rounded border border-amber-500/30 tracking-widest shadow-lg flex items-center gap-1">
-                  <RefreshCw className="h-3 w-3 animate-spin" /> Ordering Reverses!
+              {/* odds takeaway */}
+              <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-2.5 font-sans text-[11px] leading-relaxed text-slate-700">
+                This month is{' '}
+                <strong>{evidence.likelihoodRatio.toFixed(1)}× more likely</strong> if {pA} is truly
+                better — real evidence in {pA}&rsquo;s favour. But history started {pA} at{' '}
+                <strong>1-to-{evidence.priorOddsAgainst.toFixed(0)}</strong> against, so the
+                evidence only moves it to{' '}
+                <strong>1-to-{evidence.postOddsAgainst.toFixed(0)}</strong> — which is{' '}
+                <strong className="text-rose-700">{(evidence.pHgivenE * 100).toFixed(1)}%</strong>.
+                <div className="mt-1.5 font-mono text-[10px] text-slate-500">
+                  posterior odds = prior odds × evidence &nbsp;→&nbsp; 1:
+                  {evidence.postOddsAgainst.toFixed(0)} = 1:
+                  {evidence.priorOddsAgainst.toFixed(0)} × {evidence.likelihoodRatio.toFixed(1)}
                 </div>
-              )}
+              </div>
             </div>
+          )}
 
-            {/* Bottom scale labels */}
-            <div className="mt-1 flex justify-between px-10 font-mono text-xs font-bold text-slate-500">
-              <span>$5.00 EPC</span>
-              <span>$7.25</span>
-              <span>$9.50</span>
-              <span>$11.75</span>
-              <span>$14.00 EPC</span>
-            </div>
-          </div>
-
-          {/* Probability outcome strip */}
-          <div className="mt-4 flex flex-col sm:flex-row gap-4 items-center justify-between rounded-xl bg-slate-50 border border-slate-200 p-4">
-            <div className="space-y-1">
-              <span className="font-sans text-xs font-bold text-slate-600 uppercase tracking-wider block">
-                Posterior Dominance Probability
-              </span>
-              <p className="text-xs text-slate-800 font-medium">
-                The probability that Summit (SDB) is truly better than Cedar Bank under the posterior distribution:
-              </p>
-            </div>
-            <div className="font-mono text-center sm:text-right shrink-0">
-              <span className="text-3xl font-black text-rose-500">
-                {(probABetter * 100).toFixed(0)}%
-              </span>
-              <span className="block text-[10px] text-slate-600 uppercase tracking-widest font-sans font-bold">
-                P(SDB &gt; Cedar)
-              </span>
-            </div>
-          </div>
         </div>
       }
     />

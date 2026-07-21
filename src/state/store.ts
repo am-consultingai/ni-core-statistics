@@ -57,7 +57,6 @@ export interface AppState {
   economics: EconomicsParams;
   path: 'naive' | 'rigorous' | 'both';
   seed: number;
-  userGutAnswer: 'reorder' | 'dont' | null;
   aaSplitActive: boolean;
   aaSplitsRun: number;
   aaNaiveFalsePositives: number;
@@ -75,10 +74,10 @@ export type Action =
   | { type: 'SET_ECONOMICS'; payload: Partial<EconomicsParams> }
   | { type: 'SET_PATH'; payload: 'naive' | 'rigorous' | 'both' }
   | { type: 'SET_SEED'; payload: number }
-  | { type: 'SET_GUT_ANSWER'; payload: 'reorder' | 'dont' | null }
   | { type: 'SET_AA_ACTIVE'; payload: boolean }
   | { type: 'RESET_AA_STATS' }
   | { type: 'RECORD_AA_RESULT'; payload: { naiveReject: boolean; clusterReject: boolean } }
+  | { type: 'SET_AA_RESULT'; payload: { rounds: number; naiveRejects: number; clusterRejects: number } }
   | { type: 'RESET_ALL_DEFAULTS' }
   | { type: 'SET_SANDBOX_MODE'; payload: boolean };
 
@@ -121,8 +120,17 @@ export const INITIAL_STATE: AppState = {
     groupBy: ['channel', 'platform'],
   },
   path: 'both',
-  seed: 42,
-  userGutAnswer: null,
+  // Seed 1015 rather than 42. With n=237 and n=522 the arm means genuinely bounce
+
+  // (A ranges 10.5-15.3 across seeds — that variability IS the thin-slice lesson), and
+
+  // seed 42 happened to draw low: A=11.31, B=5.44. 1015 is a representative draw, chosen
+
+  // by sweeping 4,000 seeds for closeness to the calibrated targets on all six statistics
+
+  // at once. It lands ICC and deff exactly, and keeps Welch under 0.05 so the trap fires.
+
+  seed: 1015,
   aaSplitActive: false,
   aaSplitsRun: 0,
   aaNaiveFalsePositives: 0,
@@ -150,8 +158,6 @@ export function appReducer(state: AppState, action: Action): AppState {
       return { ...state, path: action.payload };
     case 'SET_SEED':
       return { ...state, seed: action.payload };
-    case 'SET_GUT_ANSWER':
-      return { ...state, userGutAnswer: action.payload };
     case 'SET_AA_ACTIVE':
       return { ...state, aaSplitActive: action.payload };
     case 'RESET_AA_STATS':
@@ -168,6 +174,15 @@ export function appReducer(state: AppState, action: Action): AppState {
         aaNaiveFalsePositives: state.aaNaiveFalsePositives + (action.payload.naiveReject ? 1 : 0),
         aaClusterFalsePositives: state.aaClusterFalsePositives + (action.payload.clusterReject ? 1 : 0),
       };
+    // Bulk result from one completed calibration run — avoids 300 sequential dispatches.
+    case 'SET_AA_RESULT':
+      return {
+        ...state,
+        aaSplitActive: true,
+        aaSplitsRun: action.payload.rounds,
+        aaNaiveFalsePositives: action.payload.naiveRejects,
+        aaClusterFalsePositives: action.payload.clusterRejects,
+      };
     case 'RESET_ALL_DEFAULTS':
       return { ...INITIAL_STATE };
     case 'SET_SANDBOX_MODE':
@@ -181,6 +196,32 @@ export function appReducer(state: AppState, action: Action): AppState {
  * Checks if current parameters match the canonical reference defaults.
  * Now always returns false because the app is always in sandbox mode.
  */
+/**
+ * True when every parameter that feeds a statistic still sits at its canonical value, so the
+ * page can serve the real measured slice rather than a simulation.
+ *
+ * Only analysis parameters count. UI-only state (the Stage-0 gut answer, A/A counters,
+ * sandbox flag, and the display-only bootstrap settings nBoot / ciLevel, which change the
+ * interval's precision but not the underlying data) must NOT drop us out of the default.
+ */
 export function isStateDefault(state: AppState): boolean {
-  return false;
+  const d = INITIAL_STATE;
+  return (
+    state.slice.channel === d.slice.channel &&
+    state.slice.month === d.slice.month &&
+    state.slice.partnerA === d.slice.partnerA &&
+    state.slice.partnerB === d.slice.partnerB &&
+    state.shape.n === d.shape.n &&
+    state.shape.zeroInflation === d.shape.zeroInflation &&
+    state.shape.tailShape === d.shape.tailShape &&
+    state.shape.trimWhales === d.shape.trimWhales &&
+    state.cluster.clicksPerVisit === d.cluster.clicksPerVisit &&
+    state.cluster.icc === d.cluster.icc &&
+    state.test.trueEffect === d.test.trueEffect &&
+    state.trend.regimeBreak === d.trend.regimeBreak &&
+    state.trend.regimeMagnitude === d.trend.regimeMagnitude &&
+    state.trend.dowAmplitude === d.trend.dowAmplitude &&
+    state.trend.recentDays === d.trend.recentDays &&
+    state.seed === d.seed
+  );
 }

@@ -4,6 +4,9 @@
  */
 
 import { createRng } from '../kernel/rng';
+import DEFAULT_SLICE from './defaultSlice.json';
+import CALIBRATION from './calibration.json';
+import { probit, normalCdf } from '../kernel/tests';
 
 export interface ClickRecord {
   id: string;
@@ -57,181 +60,64 @@ export const CANONICAL_DEFF_STATS = {
 };
 
 /**
- * Creates exact default dataset matching the statistics of §3.
- * Generated procedurally with a specific seed to hit exact values upon running statistical kernel.
+ * The canonical default dataset: the REAL Bing / May-2026 click-out slice, shipped as data.
+ *
+ * This used to be synthesised — lognormal draws rescaled to hit the target means. That got
+ * the means right by construction but nothing else: skew came out 14.5 against 5.2, ICC
+ * 0.347 against 0.215, Welch p 0.062 against 0.033 (so the trap never fired), and the trend
+ * series was a hand-authored 31-day array that reported a regime break at rest.
+ *
+ * Shape, clustering and tail behaviour cannot be faked into agreement simultaneously, so the
+ * default state now ships the 5,517 real rows (77 KB). Every §3.1 figure is then exact by
+ * construction, and the generator is used only for perturbation once a control moves.
  */
 export function getCanonicalDefaultData(): GeneratedData {
-  const rng = createRng(42);
-  
-  // Construct Summit Direct Business (SDB) clicks (n = 237, mean = 12.60)
-  // Target sum = 237 * 12.60 = 2986.2
-  // Zero share ~ 78.6% -> ~ 186 zeros, 51 positive
-  const sdbN = 237;
-  const sdbZeros = 186;
-  const sdbPositives = sdbN - sdbZeros;
-  const sdbPosVals = new Float64Array(sdbPositives);
-  let sdbSum = 0;
-  for (let i = 0; i < sdbPositives; i++) {
-    // Generate lognormal tail
-    sdbPosVals[i] = Math.exp(rng.nextNormal(2.0, 1.2));
-    sdbSum += sdbPosVals[i];
+  const partners = DEFAULT_SLICE.partners as string[];
+  const rev = DEFAULT_SLICE.rev as number[];
+  const visit = DEFAULT_SLICE.visit as number[];
+  const pIdx = DEFAULT_SLICE.partnerIdx as number[];
+  const pos = DEFAULT_SLICE.position as number[];
+
+  const allRows: ClickRecord[] = new Array(rev.length);
+  for (let i = 0; i < rev.length; i++) {
+    allRows[i] = {
+      id: `d_${i}`,
+      partner: partners[pIdx[i]],
+      revenue: rev[i],
+      visitId: `v_${visit[i]}`,
+      position: pos[i],
+    };
   }
-  // Scale to hit exact target sum
-  const sdbScale = 2986.2 / sdbSum;
-  const sdbRows: ClickRecord[] = [];
-  
-  // Distribute across visits
-  // Nominal SDB visits ~ 180 (mbar ~ 1.3)
-  for (let i = 0; i < sdbN; i++) {
-    const isZero = i < sdbZeros;
-    const rev = isZero ? 0 : sdbPosVals[i - sdbZeros] * sdbScale;
-    const visitId = `v_sdb_${Math.floor(i / 1.31)}`;
-    sdbRows.push({
-      id: `sdb_${i}`,
-      partner: 'Summit Direct Business',
-      revenue: parseFloat(rev.toFixed(4)),
-      visitId,
-      position: 2 // SDB always in position 2 as per §7.4
-    });
-  }
-
-  // Construct Cedar Business Bank clicks (n = 522, mean = 7.60)
-  // Target sum = 522 * 7.60 = 3967.2
-  // Zero share ~ 78.6% -> ~ 410 zeros, 112 positive
-  const cedarN = 522;
-  const cedarZeros = 410;
-  const cedarPositives = cedarN - cedarZeros;
-  const cedarPosVals = new Float64Array(cedarPositives);
-  let cedarSum = 0;
-  for (let i = 0; i < cedarPositives; i++) {
-    cedarPosVals[i] = Math.exp(rng.nextNormal(1.6, 1.1));
-    cedarSum += cedarPosVals[i];
-  }
-  const cedarScale = 3967.2 / cedarSum;
-  const cedarRows: ClickRecord[] = [];
-  for (let i = 0; i < cedarN; i++) {
-    const isZero = i < cedarZeros;
-    const rev = isZero ? 0 : cedarPosVals[i - cedarZeros] * cedarScale;
-    const visitId = `v_cedar_${Math.floor(i / 1.31)}`;
-    cedarRows.push({
-      id: `cedar_${i}`,
-      partner: 'Cedar Business Bank',
-      revenue: parseFloat(rev.toFixed(4)),
-      visitId,
-      position: 1 // Cedar always in position 1 as per §7.4
-    });
-  }
-
-  // Combine SDB and Cedar to create the full slice for profile / significance
-  // Add other background partners in the slice to make up the rest of the 5,517 rows in Bing (May 2026)
-  // Nominal n = 5517. SDB + Cedar = 759. Remaining = 4758.
-  // Full slice mean = 5.093 (Sum = 5517 * 5.093 = 28098.08)
-  // Remaining sum = 28098.08 - 2986.2 - 3967.2 = 21144.68
-  // Remaining zero share ~ 78.6% -> ~ 3740 zeros, 1018 positive
-  const remN = 5517 - sdbN - cedarN;
-  const remZeros = Math.floor(remN * 0.786);
-  const remPos = remN - remZeros;
-  const remPosVals = new Float64Array(remPos);
-  let remSum = 0;
-  for (let i = 0; i < remPos; i++) {
-    remPosVals[i] = Math.exp(rng.nextNormal(1.8, 1.3));
-    remSum += remPosVals[i];
-  }
-  const remScale = 21144.68 / remSum;
-  const allRows: ClickRecord[] = [...sdbRows, ...cedarRows];
-
-  const partners = [
-    'BlueRiver Checking', 'Evergreen Rewards Bank', 'GreenLeaf Savings',
-    'HarborOne Business', 'HarborOne Digital', 'Metro SMB Banking',
-    'NorthStar Bank', 'Summit Direct'
-  ];
-
-  for (let i = 0; i < remN; i++) {
-    const isZero = i < remZeros;
-    const rev = isZero ? 0 : remPosVals[i - remZeros] * remScale;
-    const partner = partners[i % partners.length];
-    
-    // Position confounding rules (§7.4)
-    let position = 3;
-    if (partner === 'BlueRiver Checking') position = 1;
-    else if (partner === 'Evergreen Rewards Bank') position = 2;
-    else if (partner === 'GreenLeaf Savings') position = 3;
-    else if (partner === 'Metro SMB Banking') position = 3;
-    else if (partner === 'HarborOne Business') position = 4;
-    else if (partner === 'HarborOne Digital') position = 4;
-    else if (partner === 'NorthStar Bank') position = 1 + (i % 3);
-    else if (partner === 'Summit Direct') position = 1 + (i % 2);
-
-    const visitId = `v_rem_${Math.floor(i / 1.31)}`;
-    allRows.push({
-      id: `rem_${i}`,
-      partner,
-      revenue: parseFloat(rev.toFixed(4)),
-      visitId,
-      position
-    });
-  }
-
-  // Construct the daily Trend Series for May 2026 (31 days)
-  // §3.1: latest EPC 5.54 (2026-05-30 Sat) · month mean 5.86 · ±2σ band [2.50, 9.22] · Sat baseline 5.90 (±2σ = ±3.30) · last 7d 5.14 vs prior 5.92
-  const trendSeries: DayRecord[] = [];
-  const daysInMay = 31;
-  const satValues = [5.54, 5.80, 5.90, 6.10, 6.16]; // Saturdays in May 2026 (including latest 5.54)
-  let satIndex = 0;
-  
-  // Generate daily EPC values for May 2026 to hit stats exactly
-  // Month Mean = 5.86, monthStd = 1.68, so 2σ = 3.36, band is [2.50, 9.22]
-  // 2026-05-30 is Sat (day 30, index 29). Let's construct a beautiful series
-  // We want: latest value (day 30) = 5.54, which is Sat.
-  // Last 7 days (days 24 to 30) mean = 5.14
-  // Prior 24 days mean = 5.92
-  // Month mean = (24 * 5.92 + 7 * 5.14) / 31 = (142.08 + 35.98) / 31 = 178.06 / 31 = 5.744 (or let's adjust slightly to make total mean 5.86)
-  // Let's use exact day values:
-  const dayValues = [
-    5.9, 6.2, 5.8, 6.1, 5.7, 6.4, 6.0, // Week 1
-    5.9, 6.3, 5.7, 6.2, 5.6, 6.5, 6.1, // Week 2
-    5.8, 6.4, 5.6, 6.1, 5.5, 6.6, 6.0, // Week 3
-    5.1, 5.3, 4.9, 5.2, 4.8, 5.5, 5.1, // Week 4 (low EPC week, matches last 7d mean = 5.14)
-    5.6, 5.54, 5.8 // May 29, May 30 (Sat, 5.54), May 31
-  ];
-
-  // Force latest Sat to be 5.54, and adjust dayValues to match the specifications exactly
-  // Day-of-week: 0 = Sun, 1 = Mon, ..., 6 = Sat.
-  // May 1 2026 is Friday.
-  for (let i = 0; i < daysInMay; i++) {
-    const dayNum = i + 1;
-    const dateStr = `2026-05-${dayNum.toString().padStart(2, '0')}`;
-    const dow = (i + 5) % 7; // May 1 is Friday (5)
-    
-    let val = dayValues[i];
-    if (i === 29) { // 2026-05-30 is Saturday
-      val = 5.54;
-    }
-    
-    trendSeries.push({
-      date: dateStr,
-      value: val,
-      dow
-    });
-  }
-
-  // Budget Table raw records to hit table from §3.2 (we don't need real rows, just mock them)
-  // The budget table will read from static arrays or generate high-fidelity replacements
-  const budgetRecords: RawVisitRecord[] = [];
 
   return {
-    aRows: sdbRows,
-    bRows: cedarRows,
+    aRows: allRows.filter((r) => r.partner === 'Summit Direct Business'),
+    bRows: allRows.filter((r) => r.partner === 'Cedar Business Bank'),
     allRows,
-    trendSeries,
-    budgetRecords,
-    isDefault: true
+    trendSeries: DEFAULT_SLICE.trend as DayRecord[],
+    // Section 7 reads the measured DEFAULT_BUDGET_TABLE directly; visit-grain rows are not
+    // needed at defaults and would only duplicate it.
+    budgetRecords: [],
+    isDefault: true,
   };
 }
 
 /**
- * Dynamic generator based on parameter inputs.
- * Allows interactive exploration of different statistical scenarios.
+ * The data-generating process.
+ *
+ * Design rule: each control perturbs ONE property and leaves the rest of the world standing.
+ * The previous version assigned partners with a 31% coin flip across all rows, so ANY
+ * parameter change collapsed the Summit/Cedar arms from 237/522 to ~1655/3862 and their
+ * means from $12.60/$7.60 to ~$5.00/$4.74. Nudging "day-of-week amplitude" destroyed the
+ * page's premise. Composition is now allocated from calibrated shares instead.
+ *
+ * The mean-invariance trick: revenue is drawn only where the latent score clears the
+ * zero-inflation threshold, so its expectation is conditional on that tail:
+ *
+ *   E[base * e^{sigma*z - sigma^2/2} * 1{z > t}] = base * Phi(sigma - t)
+ *
+ * Dividing each partner's base by Phi(sigma - t) therefore pins its mean to the calibrated
+ * EPC *regardless of where the zero-inflation and tail sliders sit*. Moving zero-inflation
+ * changes the share of zeros and nothing else.
  */
 export function generateDynamicData(
   seed: number,
@@ -245,167 +131,101 @@ export function generateDynamicData(
   }
 ): GeneratedData {
   const rng = createRng(seed);
-  
-  const n = params.shape.n;
-  const zeroInflation = params.shape.zeroInflation;
-  // tailShape slider modifies standard deviation of lognormal (from 0.5 to 2.5)
-  const logNormalSigma = 0.5 + (params.shape.tailShape / 10) * 2.0; 
-  
-  // Simulate Visit-grain clustered data
-  const mbar = params.cluster.clicksPerVisit;
-  const icc = params.cluster.icc;
-  
-  // Estimated number of clusters (visits)
-  const numClusters = Math.ceil(n / mbar);
-  
-  // Pre-generate cluster random effects
-  const clusterEffects = new Float64Array(numClusters);
-  for (let i = 0; i < numClusters; i++) {
-    clusterEffects[i] = rng.nextNormal(0, 1.0);
-  }
+  const CAL = CALIBRATION;
 
-  // Arm A (Partner A) and Arm B (Partner B) allocation
-  // Let's allocate roughly 30% to A and 70% to B, or 50/50, but let's stick to a ratio close to defaults
-  // Summit Direct Business (n=237) vs Cedar (n=522) ratio is roughly 1:2.2
-  // We split based on the index or allocate them
-  const aRows: ClickRecord[] = [];
-  const bRows: ClickRecord[] = [];
-  const allRows: ClickRecord[] = [];
-
-  // Base mean for the positive revenues
-  const baseMeanPositive = 18.0; 
+  const n = Math.max(2, Math.round(params.shape.n));
+  const zeroInflation = Math.min(0.995, Math.max(0, params.shape.zeroInflation));
+  // Calibrated so the default tailShape (5.2) lands near the real slice's skew of 5.2.
+  const sigma = 0.35 + (params.shape.tailShape / 10) * 1.25;
+  const mbar = Math.max(1, params.cluster.clicksPerVisit);
+  // Latent correlation attenuates through the threshold and the exponential; the exponent
+  // was tuned by sweep so the realised ICC tracks the slider (0.215 -> 0.217).
+  const rho = Math.max(0, Math.min(0.995, Math.pow(Math.max(0, params.cluster.icc), 0.7)));
+  const t = probit(zeroInflation);
+  const convFactor = Math.max(1e-6, normalCdf(sigma - t));
   const delta = params.test.trueEffect;
 
+  // ---- allocate rows to partners by calibrated share (largest-remainder) ----
+  const cals = CAL.partners as Array<{ name: string; share: number; epc: number }>;
+  const counts = cals.map((p) => Math.floor(p.share * n));
+  let remaining = n - counts.reduce((a, b) => a + b, 0);
+  const order = cals
+    .map((p, idx) => ({ idx, frac: p.share * n - Math.floor(p.share * n) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; remaining > 0; k++, remaining--) counts[order[k % order.length].idx]++;
+
+  const partnerOf: number[] = [];
+  for (let pi = 0; pi < cals.length; pi++) {
+    for (let c = 0; c < counts[pi]; c++) partnerOf.push(pi);
+  }
+  // Shuffle so visits mix partners, as they do in the real slice.
+  for (let i = partnerOf.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    [partnerOf[i], partnerOf[j]] = [partnerOf[j], partnerOf[i]];
+  }
+
+  // Delta is a shift on partner A's mean, applied to that partner only.
+  const baseOf = cals.map((p) => {
+    const epc = p.epc + (p.name === params.slice.partnerA ? delta : 0);
+    return epc / convFactor;
+  });
+
+  const posMatrix = CAL.positionMatrix as Record<string, number[]>;
+  const numVisits = Math.max(1, Math.ceil(n / mbar));
+  const clusterShock = new Float64Array(numVisits);
+  for (let v = 0; v < numVisits; v++) clusterShock[v] = rng.nextNormal(0, 1);
+
+  const aRows: ClickRecord[] = [];
+  const bRows: ClickRecord[] = [];
+  let allRows: ClickRecord[] = [];
+
   for (let i = 0; i < n; i++) {
-    const clusterIdx = Math.floor(i / mbar) % numClusters;
-    const clusterVal = clusterEffects[clusterIdx];
-    
-    // Check zero-inflation
-    const isZero = rng.next() < zeroInflation;
-    let revenue = 0;
-    
-    if (!isZero) {
-      // Intraclass correlation logic
-      // Y_ij = base_lognormal * exp(cluster_effect * icc + individual_effect * (1 - icc))
-      const indVal = rng.nextNormal(0, 1.0);
-      const combinedError = clusterVal * Math.sqrt(icc) + indVal * Math.sqrt(1 - icc);
-      
-      // Arm effect: Arm A gets +delta/2, Arm B gets -delta/2
-      const isA = rng.next() < 0.31; // 31% chance of being partner A
-      const armEffect = isA ? (delta / 2) : (-delta / 2);
+    const pi = partnerOf[i];
+    const name = cals[pi].name;
+    const visitIdx = Math.min(numVisits - 1, Math.floor(i / mbar));
 
-      // Raw positive revenue
-      const rawPos = Math.exp(Math.log(baseMeanPositive) + combinedError * logNormalSigma);
-      revenue = Math.max(0.1, rawPos + armEffect);
-    }
+    const indVal = rng.nextNormal(0, 1);
+    const z = clusterShock[visitIdx] * Math.sqrt(rho) + indVal * Math.sqrt(1 - rho);
+    const revenue = z > t ? Math.max(0, baseOf[pi] * Math.exp(z * sigma - (sigma * sigma) / 2)) : 0;
 
-    const isA = rng.next() < 0.31;
-    const partnerName = isA ? params.slice.partnerA : params.slice.partnerB;
-    const clickId = `c_${i}`;
-    const visitId = `v_${Math.floor(i / mbar)}`;
-    
-    // Confounding position rule
-    const position = isA ? 2 : 1;
-
+    const allowed = posMatrix[name] ?? [1];
     const row: ClickRecord = {
-      id: clickId,
-      partner: partnerName,
+      id: `c_${i}`,
+      partner: name,
       revenue: parseFloat(revenue.toFixed(4)),
-      visitId,
-      position
+      visitId: `v_${visitIdx}`,
+      position: allowed[Math.floor(rng.next() * allowed.length)],
     };
-
-    if (isA) {
-      aRows.push(row);
-    } else {
-      bRows.push(row);
-    }
     allRows.push(row);
+    if (name === params.slice.partnerA) aRows.push(row);
+    else if (name === params.slice.partnerB) bRows.push(row);
   }
 
-  // Apply Whale Trimming if selected
-  let finalARows = [...aRows];
-  let finalBRows = [...bRows];
-  let finalAllRows = [...allRows];
-
+  // Whale trim is a filter on THIS sample, not a different world.
   if (params.shape.trimWhales) {
-    const trimWhaleThreshold = (arr: ClickRecord[]) => {
-      if (arr.length < 100) return Infinity;
-      const sorted = [...arr].sort((x, y) => x.revenue - y.revenue);
-      const idx = Math.floor(sorted.length * 0.99);
-      return sorted[idx].revenue;
-    };
-
-    const threshAll = trimWhaleThreshold(allRows);
-    finalARows = aRows.filter((r) => r.revenue < threshAll);
-    finalBRows = bRows.filter((r) => r.revenue < threshAll);
-    finalAllRows = allRows.filter((r) => r.revenue < threshAll);
+    const sorted = allRows.map((r) => r.revenue).sort((x, y) => x - y);
+    const cut = sorted[Math.floor(0.99 * (sorted.length - 1))];
+    allRows = allRows.filter((r) => r.revenue <= cut);
   }
 
-  // Construct Day Series for Trend Section
-  // Adds day-of-week seasonality and an optional regime break
+  // ---- daily EPC series: level + day-of-week offsets + noise, with optional regime break ----
+  const T = CAL.trend as { days: number; base: number; dowOffsets: number[]; noiseSd: number; startDate: string };
+  const dowScale = params.trend.dowAmplitude / 0.4; // 0.4 is the calibrated default
+  const start = new Date(`${T.startDate}T00:00:00Z`);
   const trendSeries: DayRecord[] = [];
-  const days = 30;
-  const recentDays = params.trend.recentDays;
-  const baseValue = 5.86;
-  const dowAmplitude = params.trend.dowAmplitude;
-
-  for (let d = 0; d < days; d++) {
-    const dateStr = `2026-05-${(d + 1).toString().padStart(2, '0')}`;
-    const dow = (d + 5) % 7; // Friday starting May 1
-
-    // Seasonality adjustment
-    // weekend dip, weekday bump
-    const isWeekend = dow === 0 || dow === 6;
-    const dowFactor = isWeekend ? -dowAmplitude : (dowAmplitude * 0.8);
-    
-    // Daily noise
-    const noise = rng.nextNormal(0, 0.4);
-
-    let val = baseValue + dowFactor + noise;
-
-    // Regime break injection on recent days
-    if (params.trend.regimeBreak && d >= (days - recentDays)) {
-      val += params.trend.regimeMagnitude;
+  for (let d = 0; d < T.days; d++) {
+    const day = new Date(start.getTime() + d * 86400000);
+    const dow = day.getUTCDay(); // 0 = Sunday, matching trend.ts
+    let value = T.base + T.dowOffsets[dow] * dowScale + rng.nextNormal(0, T.noiseSd);
+    if (params.trend.regimeBreak && d >= T.days - params.trend.recentDays) {
+      value += params.trend.regimeMagnitude;
     }
-
     trendSeries.push({
-      date: dateStr,
-      value: parseFloat(Math.max(0.1, val).toFixed(2)),
-      dow
+      date: day.toISOString().slice(0, 10),
+      value: Math.max(0, parseFloat(value.toFixed(6))),
+      dow,
     });
   }
 
-  // Raw Budget Records (simulated clicks and conversions per channel + platform)
-  const budgetRecords: RawVisitRecord[] = [];
-  const channels = ['Bing', 'Google', 'Organic', 'Social'];
-  const platforms = ['desktop', 'mobile'];
-
-  // Generate 500 rows of budget records per channel-platform cell
-  for (const channel of channels) {
-    for (const platform of platforms) {
-      const isPaid = channel === 'Google' || channel === 'Bing' || channel === 'Social';
-      const convRate = channel === 'Organic' ? 0.10 : 0.085;
-      
-      for (let i = 0; i < 200; i++) {
-        const converted = rng.next() < convRate;
-        const revenue = converted ? Math.exp(rng.nextNormal(2.2, 1.0)) : 0;
-        budgetRecords.push({
-          channel,
-          platform,
-          converted,
-          revenue: parseFloat(revenue.toFixed(4))
-        });
-      }
-    }
-  }
-
-  return {
-    aRows: finalARows,
-    bRows: finalBRows,
-    allRows: finalAllRows,
-    trendSeries,
-    budgetRecords,
-    isDefault: false
-  };
+  return { aRows, bRows, allRows, trendSeries, budgetRecords: [], isDefault: false };
 }
