@@ -1,0 +1,6 @@
+{
+  "name": "Deterministic Analysis Workshop",
+  "description": "An interactive pedagogical companion for the Deterministic Analysis workshop, demonstrating statistical traps, clustering, Bayesian priors, and budget-aware decision making.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
